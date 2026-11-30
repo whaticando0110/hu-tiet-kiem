@@ -1,12 +1,23 @@
+import 'dart:math';
+
 import 'package:flutter/material.dart';
 
+import 'ledger_page.dart';
 import 'savings_forms.dart';
+import 'savings_plan.dart';
 import 'savings_store.dart';
 
 class StatisticsPage extends StatefulWidget {
-  const StatisticsPage({super.key, required this.store});
+  const StatisticsPage({
+    super.key,
+    required this.store,
+    this.embedded = false,
+    this.onChanged,
+  });
 
   final SavingsStore store;
+  final bool embedded;
+  final VoidCallback? onChanged;
 
   @override
   State<StatisticsPage> createState() => _StatisticsPageState();
@@ -24,7 +35,9 @@ class _StatisticsPageState extends State<StatisticsPage> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('Phân bổ tiền')),
+    appBar: AppBar(
+      title: Text(widget.embedded ? 'Thống kê tiền' : 'Phân bổ tiền'),
+    ),
     body: FutureBuilder<SavingsOverview>(
       future: _overview,
       builder: (context, snapshot) {
@@ -41,11 +54,17 @@ class _StatisticsPageState extends State<StatisticsPage> {
         }
         return _Allocation(
           overview: snapshot.data!,
-          onOpenPeriod: () => Navigator.of(context).push<void>(
-            MaterialPageRoute(
-              builder: (_) => _WalletPeriodPage(store: widget.store),
-            ),
-          ),
+          onOpenPeriod: () async {
+            await Navigator.of(context).push<void>(
+              MaterialPageRoute(
+                builder: (_) => _WalletPeriodPage(
+                  store: widget.store,
+                  onChanged: widget.onChanged,
+                ),
+              ),
+            );
+            if (mounted) _reload();
+          },
         );
       },
     ),
@@ -174,10 +193,17 @@ class _Allocation extends StatelessWidget {
 
 enum _WalletPeriod { currentMonth, lastMonth, custom }
 
+typedef _PeriodComparison = ({
+  WalletPeriodTotals current,
+  WalletPeriodTotals previous,
+  DateTimeRange previousRange,
+});
+
 class _WalletPeriodPage extends StatefulWidget {
-  const _WalletPeriodPage({required this.store});
+  const _WalletPeriodPage({required this.store, this.onChanged});
 
   final SavingsStore store;
+  final VoidCallback? onChanged;
 
   @override
   State<_WalletPeriodPage> createState() => _WalletPeriodPageState();
@@ -194,8 +220,48 @@ class _WalletPeriodPageState extends State<_WalletPeriodPage> {
     end: DateTime(_today.year, _today.month + offset + 1, 0),
   );
 
-  Future<WalletPeriodTotals> _read() =>
-      widget.store.readWalletPeriod(from: _range.start, through: _range.end);
+  Future<_PeriodComparison> _read() async {
+    final range = _range;
+    final start = civilDay(range.start);
+    final dayCount = civilDay(range.end).difference(start).inDays + 1;
+    final previous = switch (_period) {
+      _WalletPeriod.currentMonth => _month(-1),
+      _WalletPeriod.lastMonth => _month(-2),
+      _WalletPeriod.custom => DateTimeRange(
+        start: start.subtract(Duration(days: dayCount)),
+        end: start.subtract(const Duration(days: 1)),
+      ),
+    };
+    final amounts = await Future.wait([
+      widget.store.readWalletPeriod(from: range.start, through: range.end),
+      widget.store.readWalletPeriod(
+        from: previous.start,
+        through: previous.end,
+      ),
+    ]);
+    return (current: amounts[0], previous: amounts[1], previousRange: previous);
+  }
+
+  Future<void> _openMovements() async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => LedgerPage(
+          store: widget.store,
+          initialRange: _range,
+          externalOnly: true,
+          onChanged: widget.onChanged,
+        ),
+      ),
+    );
+    if (mounted) _reloadComparison();
+  }
+
+  void _reloadComparison() {
+    final totals = _read();
+    setState(() {
+      _totals = totals;
+    });
+  }
 
   Future<void> _select(_WalletPeriod period) async {
     final range = switch (period) {
@@ -249,7 +315,7 @@ class _WalletPeriodPageState extends State<_WalletPeriodPage> {
                 '${locale.formatShortDate(_range.start)} – ${locale.formatShortDate(_range.end)}',
               ),
               const SizedBox(height: 12),
-              FutureBuilder<WalletPeriodTotals>(
+              FutureBuilder<_PeriodComparison>(
                 future: _totals,
                 builder: (context, snapshot) {
                   if (snapshot.connectionState != ConnectionState.done) {
@@ -257,33 +323,57 @@ class _WalletPeriodPageState extends State<_WalletPeriodPage> {
                   }
                   if (snapshot.hasError) {
                     return OutlinedButton(
-                      onPressed: () => setState(() => _totals = _read()),
+                      onPressed: _reloadComparison,
                       child: const Text('Thử tải thống kê'),
                     );
                   }
-                  final totals = snapshot.data!;
-                  return Card.outlined(
-                    margin: EdgeInsets.zero,
-                    child: Column(
-                      children: [
-                        ListTile(
-                          leading: const Icon(Icons.call_received),
-                          title: const Text('Tổng nạp'),
-                          trailing: Text(
-                            formatVnd(totals.deposits),
-                            key: const Key('period-deposits'),
-                          ),
+                  final comparison = snapshot.data!;
+                  final totals = comparison.current;
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Card.outlined(
+                        margin: EdgeInsets.zero,
+                        child: Column(
+                          children: [
+                            ListTile(
+                              leading: const Icon(Icons.call_received),
+                              title: const Text('Tổng nạp'),
+                              trailing: Text(
+                                formatVnd(totals.deposits),
+                                key: const Key('period-deposits'),
+                              ),
+                            ),
+                            ListTile(
+                              leading: const Icon(Icons.call_made),
+                              title: const Text('Tổng chi'),
+                              trailing: Text(
+                                formatVnd(totals.spending),
+                                key: const Key('period-spending'),
+                              ),
+                            ),
+                            const Divider(height: 1),
+                            ListTile(
+                              leading: const Icon(
+                                Icons.account_balance_outlined,
+                              ),
+                              title: const Text('Nạp trừ chi'),
+                              trailing: Text(
+                                formatVnd(totals.deposits - totals.spending),
+                              ),
+                            ),
+                          ],
                         ),
-                        ListTile(
-                          leading: const Icon(Icons.call_made),
-                          title: const Text('Tổng chi'),
-                          trailing: Text(
-                            formatVnd(totals.spending),
-                            key: const Key('period-spending'),
-                          ),
-                        ),
-                      ],
-                    ),
+                      ),
+                      const SizedBox(height: 12),
+                      OutlinedButton.icon(
+                        onPressed: _openMovements,
+                        icon: const Icon(Icons.receipt_long_outlined),
+                        label: const Text('Xem giao dịch trong kỳ'),
+                      ),
+                      const SizedBox(height: 16),
+                      _ComparisonChart(comparison: comparison),
+                    ],
                   );
                 },
               ),
@@ -293,6 +383,104 @@ class _WalletPeriodPageState extends State<_WalletPeriodPage> {
               ),
             ],
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ComparisonChart extends StatelessWidget {
+  const _ComparisonChart({required this.comparison});
+
+  final _PeriodComparison comparison;
+
+  @override
+  Widget build(BuildContext context) {
+    final locale = MaterialLocalizations.of(context);
+    final theme = Theme.of(context);
+    final range = comparison.previousRange;
+    final deposits = comparison.current.deposits;
+    final previousDeposits = comparison.previous.deposits;
+    final spending = comparison.current.spending;
+    final previousSpending = comparison.previous.spending;
+    final scale = [
+      deposits,
+      previousDeposits,
+      spending,
+      previousSpending,
+    ].map((value) => value.abs()).fold(0, max);
+    Widget bar(String label, int value, Color color) => Padding(
+      padding: const EdgeInsets.only(top: 9),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            spacing: 12,
+            children: [Text(label), Text(formatVnd(value))],
+          ),
+          const SizedBox(height: 4),
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final width = constraints.maxWidth;
+              final length = scale == 0 ? 0.0 : width / 2 * value.abs() / scale;
+              return SizedBox(
+                height: 10,
+                child: Stack(
+                  children: [
+                    Positioned.fill(
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: theme.colorScheme.surfaceContainerHighest,
+                          borderRadius: BorderRadius.circular(5),
+                        ),
+                      ),
+                    ),
+                    if (value != 0)
+                      Positioned(
+                        left: value < 0 ? width / 2 - length : width / 2,
+                        width: length,
+                        top: 0,
+                        bottom: 0,
+                        child: ColoredBox(color: color),
+                      ),
+                    Positioned(
+                      left: width / 2,
+                      width: 1,
+                      top: 0,
+                      bottom: 0,
+                      child: ColoredBox(color: theme.colorScheme.outline),
+                    ),
+                  ],
+                ),
+              );
+            },
+          ),
+        ],
+      ),
+    );
+    return Card.outlined(
+      key: const Key('period-comparison'),
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text('So với kỳ trước', style: theme.textTheme.titleMedium),
+            Text(
+              '${locale.formatShortDate(range.start)} – ${locale.formatShortDate(range.end)}',
+            ),
+            const SizedBox(height: 8),
+            if (scale == 0)
+              const Text('Chưa có nạp hoặc chi trong hai kỳ.')
+            else ...[
+              bar('Nạp · Kỳ đang xem', deposits, const Color(0xff08756b)),
+              bar('Nạp · Kỳ trước', previousDeposits, const Color(0xff497d77)),
+              bar('Chi · Kỳ đang xem', spending, const Color(0xffb45a1a)),
+              bar('Chi · Kỳ trước', previousSpending, const Color(0xff935d3d)),
+            ],
+          ],
         ),
       ),
     );

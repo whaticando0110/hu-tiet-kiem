@@ -3,7 +3,10 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 
+import 'account_session.dart';
+import 'account_sheet.dart';
 import 'ledger_page.dart';
+import 'overview_sections.dart';
 import 'reminder_notifications.dart';
 import 'savings_forms.dart';
 import 'savings_plan.dart';
@@ -29,25 +32,163 @@ class SavingsApp extends StatefulWidget {
 }
 
 class _SavingsAppState extends State<SavingsApp> {
+  final _navigator = GlobalKey<NavigatorState>();
+  final _api = AccountApi();
+  final _vault = AccountVault();
+  AccountSession? _session;
+  SavingsStore? _currentStore;
+  Timer? _sessionExpiry;
+  bool _changingAccount = false;
   late final _notifications = widget.databasePath == null
       ? ReminderNotifications()
       : null;
-  late Future<SavingsStore> _store = _openStore();
+  late Future<SavingsStore> _store = _restore();
+  AppLifecycleListener? _accountLifecycle;
 
-  Future<SavingsStore> _openStore() => SavingsStore.open(
-    path: widget.databasePath,
-    now: widget.now,
-    onReminderChanged: _notifications?.sync,
-  );
+  @override
+  void initState() {
+    super.initState();
+    if (widget.databasePath == null) {
+      _accountLifecycle = AppLifecycleListener(
+        onResume: () => unawaited(_validateSession()),
+      );
+    }
+  }
+
+  Future<SavingsStore> _restore() async {
+    if (widget.databasePath != null) return _openStore();
+    var session = await _vault.read(_api.origin);
+    if (session != null) {
+      if (session.expired) {
+        await _vault.clear();
+        session = null;
+      } else {
+        try {
+          session = await _api.refresh(session);
+          await _vault.save(session, _api.origin);
+        } on AccountFailure catch (error) {
+          if (error.code == 'invalid_session') {
+            await _vault.clear();
+            session = null;
+          }
+        }
+      }
+    }
+    _session = session;
+    await _vault.activate(session);
+    _scheduleExpiry();
+    return _openStore();
+  }
+
+  Future<SavingsStore> _openStore() async {
+    final owner = _session?.user.id;
+    final notifications = _notifications;
+    final store = await SavingsStore.open(
+      path:
+          widget.databasePath ??
+          (owner == null ? null : 'hu_tiet_kiem_$owner.db'),
+      now: widget.now,
+      onReminderChanged: notifications == null
+          ? null
+          : (jarId) => notifications.sync(jarId, owner ?? 'guest'),
+    );
+    _currentStore = store;
+    return store;
+  }
+
+  void _scheduleExpiry() {
+    _sessionExpiry?.cancel();
+    final session = _session;
+    if (session == null || !mounted) return;
+    _sessionExpiry = Timer(session.expiresAt.difference(DateTime.now()), () {
+      if (mounted) _switchSession(null);
+    });
+  }
+
+  Future<void> _validateSession() async {
+    final session = _session;
+    if (session == null || _changingAccount) return;
+    if (session.expired) {
+      _switchSession(null);
+      return;
+    }
+    try {
+      await _api.refresh(session);
+    } on AccountFailure catch (error) {
+      if (mounted &&
+          identical(session, _session) &&
+          !_changingAccount &&
+          error.code == 'invalid_session') {
+        _switchSession(null);
+      }
+    } catch (_) {
+      // Continue offline with the saved, unexpired account session.
+    }
+  }
+
+  Future<void> _account(BuildContext context) async {
+    if (_changingAccount) return;
+    _changingAccount = true;
+    try {
+      final choice = await showAccountSheet(context, _api, _session);
+      if (!mounted || choice == null) return;
+      _switchSession(choice.session, revoke: choice.session == null);
+    } finally {
+      _changingAccount = false;
+      if (mounted && _session?.expired == true) _switchSession(null);
+    }
+  }
+
+  void _switchSession(AccountSession? next, {bool revoke = false}) {
+    final previous = _session;
+    if (next == null && previous == null) return;
+    _sessionExpiry?.cancel();
+    final store = _currentStore;
+    _currentStore = null;
+    _session = next;
+    _navigator.currentState?.popUntil((route) => route.isFirst);
+    final nextStore = _activateSession(store, next, revoke ? previous : null);
+    setState(() {
+      _store = nextStore;
+    });
+  }
+
+  Future<SavingsStore> _activateSession(
+    SavingsStore? previousStore,
+    AccountSession? next,
+    AccountSession? revoke,
+  ) async {
+    if (next == null) {
+      await _vault.clear();
+    } else {
+      await _vault.save(next, _api.origin);
+    }
+    await _vault.activate(next);
+    if (revoke != null) unawaited(_revoke(revoke));
+    await previousStore?.close();
+    _scheduleExpiry();
+    return _openStore();
+  }
+
+  Future<void> _revoke(AccountSession session) async {
+    try {
+      await _api.logout(session);
+    } catch (_) {
+      // Local credentials have already been cleared.
+    }
+  }
 
   @override
   void dispose() {
+    _accountLifecycle?.dispose();
+    _sessionExpiry?.cancel();
     _notifications?.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) => MaterialApp(
+    navigatorKey: _navigator,
     title: 'Hũ Tiết Kiệm',
     debugShowCheckedModeBanner: false,
     locale: const Locale('vi'),
@@ -79,15 +220,22 @@ class _SavingsAppState extends State<SavingsApp> {
     home: FutureBuilder<SavingsStore>(
       future: _store,
       builder: (context, snapshot) {
-        if (snapshot.hasData) {
-          return _Home(store: snapshot.data!, notifications: _notifications);
+        if (snapshot.connectionState == ConnectionState.done &&
+            snapshot.hasData) {
+          return _Home(
+            key: ValueKey(_session?.user.id),
+            store: snapshot.data!,
+            notifications: _notifications,
+            profile: _session?.user,
+            onAccount: widget.databasePath == null ? _account : null,
+          );
         }
         return Scaffold(
           appBar: AppBar(title: const Text('Hũ Tiết Kiệm')),
           body: snapshot.hasError
               ? _LoadError(
                   onRetry: () => setState(() {
-                    _store = _openStore();
+                    _store = _restore();
                   }),
                 )
               : const Center(child: CircularProgressIndicator()),
@@ -98,10 +246,18 @@ class _SavingsAppState extends State<SavingsApp> {
 }
 
 class _Home extends StatefulWidget {
-  const _Home({required this.store, this.notifications});
+  const _Home({
+    super.key,
+    required this.store,
+    this.notifications,
+    this.profile,
+    this.onAccount,
+  });
 
   final SavingsStore store;
   final ReminderNotifications? notifications;
+  final AccountProfile? profile;
+  final Future<void> Function(BuildContext)? onAccount;
 
   @override
   State<_Home> createState() => _HomeState();
@@ -236,25 +392,67 @@ class _HomeState extends State<_Home> {
   }
 
   void _openStatistics() => Navigator.of(context).push<void>(
-    MaterialPageRoute(builder: (_) => StatisticsPage(store: widget.store)),
+    MaterialPageRoute(
+      builder: (_) => StatisticsPage(store: widget.store, onChanged: _refresh),
+    ),
   );
+
+  Future<void> _openPlan(SavingsJar jar) async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => SavingsPlanPage(
+          store: widget.store,
+          jar: jar,
+          notifications: widget.notifications,
+        ),
+      ),
+    );
+    if (mounted) _refresh();
+  }
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: Text(_tab == 0 ? 'Hũ Tiết Kiệm' : 'Hũ tiết kiệm')),
-    body: FutureBuilder<SavingsOverview>(
-      future: _overview,
-      builder: (context, snapshot) {
-        if (snapshot.connectionState != ConnectionState.done) {
-          return const Center(child: CircularProgressIndicator());
-        }
-        if (snapshot.hasError) return _LoadError(onRetry: _refresh);
-        final overview = snapshot.data!;
-        return _Content(
-          children: _tab == 0 ? _wallet(overview) : _jars(overview),
-        );
-      },
-    ),
+    appBar: _tab >= 2
+        ? null
+        : AppBar(
+            title: Text(_tab == 0 ? 'Tổng quan' : 'Hũ tiết kiệm'),
+            actions: [
+              if (widget.onAccount case final open?)
+                if (widget.profile == null)
+                  TextButton.icon(
+                    onPressed: () => open(context),
+                    icon: const Icon(Icons.account_circle_outlined),
+                    label: const Text('Đăng nhập'),
+                  )
+                else
+                  IconButton(
+                    onPressed: () => open(context),
+                    tooltip: 'Tài khoản',
+                    icon: const Icon(Icons.account_circle),
+                  ),
+            ],
+          ),
+    body: switch (_tab) {
+      2 => LedgerPage(store: widget.store, embedded: true, onChanged: _refresh),
+      3 => StatisticsPage(
+        store: widget.store,
+        embedded: true,
+        onChanged: _refresh,
+      ),
+      _ => FutureBuilder<SavingsOverview>(
+        future: _overview,
+        builder: (context, snapshot) {
+          if (snapshot.connectionState != ConnectionState.done) {
+            return const Center(child: CircularProgressIndicator());
+          }
+          if (snapshot.hasError) return _LoadError(onRetry: _refresh);
+          final overview = snapshot.data!;
+          return _Content(
+            children: _tab == 0 ? _wallet(overview) : _jars(overview),
+          );
+        },
+      ),
+    },
     bottomNavigationBar: NavigationBar(
       selectedIndex: _tab,
       onDestinationSelected: (index) => setState(() {
@@ -262,12 +460,21 @@ class _HomeState extends State<_Home> {
       }),
       destinations: const [
         NavigationDestination(
-          icon: Icon(Icons.account_balance_wallet_outlined),
-          label: 'Ví',
+          icon: Icon(Icons.home_outlined),
+          selectedIcon: Icon(Icons.home),
+          label: 'Tổng quan',
         ),
         NavigationDestination(
           icon: Icon(Icons.savings_outlined),
           label: 'Hũ tiết kiệm',
+        ),
+        NavigationDestination(
+          icon: Icon(Icons.receipt_long_outlined),
+          label: 'Giao dịch',
+        ),
+        NavigationDestination(
+          icon: Icon(Icons.insights_outlined),
+          label: 'Thống kê',
         ),
       ],
     ),
@@ -280,6 +487,11 @@ class _HomeState extends State<_Home> {
       (total, jar) => total + jar.balance,
     );
     return [
+      if (widget.profile case final user?)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: Text('Chào ${user.name}', style: theme.textTheme.titleLarge),
+        ),
       Container(
         decoration: BoxDecoration(
           color: const Color(0xFF075B53),
@@ -380,7 +592,15 @@ class _HomeState extends State<_Home> {
           ],
         ),
       ),
-      const SizedBox(height: 16),
+      const SizedBox(height: 24),
+      OverviewSections(
+        jars: overview.jars,
+        today: widget.store.today,
+        onCreate: () => _createJar(overview.walletBalance),
+        onOpenJar: _openJar,
+        onOpenPlan: _openPlan,
+      ),
+      const SizedBox(height: 20),
       OutlinedButton.icon(
         onPressed: _openLedger,
         icon: const Icon(Icons.receipt_long_outlined),
@@ -405,7 +625,9 @@ class _HomeState extends State<_Home> {
             children: [
               Icon(Icons.savings_outlined, color: _green, size: 38),
               SizedBox(height: 12),
-              Text('Chưa có hũ đang hoạt động.'),
+              Text(
+                'Chưa có hũ đang hoạt động. Tạo hũ để đặt mục tiêu và chọn lịch góp.',
+              ),
             ],
           ),
         ),

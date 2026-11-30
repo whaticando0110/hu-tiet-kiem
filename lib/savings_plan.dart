@@ -14,6 +14,14 @@ class SavingsPlan {
 
   bool get isWeekly => weekday != null;
 
+  DateTime firstScheduledDay(DateTime from) {
+    final start = civilDay(from);
+    final scheduledWeekday = weekday;
+    return scheduledWeekday == null
+        ? start
+        : start.add(Duration(days: (scheduledWeekday - start.weekday) % 7));
+  }
+
   SavingsPlan withAmount(int newAmount) =>
       SavingsPlan(deadline: deadline, amount: newAmount, weekday: weekday);
 
@@ -112,10 +120,8 @@ PlanProgress calculatePlan({
   required DateTime today,
   required SavingsPlan plan,
 }) {
-  final start = civilDay(today);
   final step = plan.isWeekly ? 7 : 1;
-  final offset = plan.isWeekly ? (plan.weekday! - start.weekday) % 7 : 0;
-  final first = start.add(Duration(days: offset));
+  final first = plan.firstScheduledDay(today);
   final days = plan.deadline.difference(first).inDays;
   final periods = days < 0 ? 0 : days ~/ step + 1;
   final remaining = max(0, target - balance);

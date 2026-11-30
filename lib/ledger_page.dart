@@ -4,24 +4,44 @@ import 'savings_forms.dart';
 import 'savings_store.dart';
 
 class LedgerPage extends StatefulWidget {
-  const LedgerPage({super.key, required this.store, this.jar});
+  const LedgerPage({
+    super.key,
+    required this.store,
+    this.jar,
+    this.initialRange,
+    this.externalOnly = false,
+    this.embedded = false,
+    this.onChanged,
+  });
 
   final SavingsStore store;
   final SavingsJar? jar;
+  final DateTimeRange? initialRange;
+  final bool externalOnly;
+  final bool embedded;
+  final VoidCallback? onChanged;
 
   @override
   State<LedgerPage> createState() => _LedgerPageState();
 }
 
 class _LedgerPageState extends State<LedgerPage> {
-  _LedgerFilters _filters = const _LedgerFilters();
+  late _LedgerFilters _filters = _LedgerFilters(range: widget.initialRange);
   late Future<List<LedgerEntry>> _entries = _read();
+  final _search = TextEditingController();
+
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
 
   Future<List<LedgerEntry>> _read() => widget.store.readTransactions(
     jarId: widget.jar?.id ?? _filters.jar?.id,
     kind: _filters.kind,
     from: _filters.range?.start,
     through: _filters.range?.end,
+    externalOnly: widget.externalOnly,
   );
 
   void _refresh() {
@@ -64,7 +84,10 @@ class _LedgerPageState extends State<LedgerPage> {
       reversal: true,
       onConfirm: (_, reason) => widget.store.reverse(entry.id, reason: reason),
     );
-    if (mounted && saved) _refresh();
+    if (mounted && saved) {
+      _refresh();
+      widget.onChanged?.call();
+    }
   }
 
   Future<void> _editNote(LedgerEntry entry) async {
@@ -85,6 +108,7 @@ class _LedgerPageState extends State<LedgerPage> {
       final related = await widget.store.readTransactions(
         jarId: widget.jar?.id ?? _filters.jar?.id,
         relatedTo: entry.reversalOf ?? entry.id,
+        externalOnly: widget.externalOnly,
       );
       if (!mounted) return;
       final other = related.where((item) => item.id != entry.id).firstOrNull;
@@ -125,7 +149,7 @@ class _LedgerPageState extends State<LedgerPage> {
 
   Future<void> _openFilters() async {
     try {
-      final jars = widget.jar == null
+      final jars = widget.jar == null && !widget.externalOnly
           ? (await widget.store.readOverview()).jars
           : <SavingsJar>[];
       if (!mounted) return;
@@ -136,7 +160,7 @@ class _LedgerPageState extends State<LedgerPage> {
         builder: (_) => _FilterSheet(
           filters: _filters,
           jars: jars,
-          showAccount: widget.jar == null,
+          showAccount: widget.jar == null && !widget.externalOnly,
           today: widget.store.today,
         ),
       );
@@ -160,7 +184,15 @@ class _LedgerPageState extends State<LedgerPage> {
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(
-      title: Text(widget.jar == null ? 'Giao dịch của ví' : 'Giao dịch của hũ'),
+      title: Text(
+        widget.externalOnly
+            ? 'Nạp và chi theo kỳ'
+            : widget.embedded
+            ? 'Lịch sử giao dịch'
+            : widget.jar == null
+            ? 'Giao dịch của ví'
+            : 'Giao dịch của hũ',
+      ),
       actions: [
         IconButton(
           onPressed: _openFilters,
@@ -183,12 +215,45 @@ class _LedgerPageState extends State<LedgerPage> {
             ),
           );
         }
-        final entries = snapshot.data!;
+        final term = _search.text.trim().toLowerCase();
+        final entries = snapshot.data!.where((entry) {
+          if (term.isEmpty) return true;
+          return [
+            entry.note ?? '',
+            entry.reversalReason ?? '',
+            entry.kind.label,
+            entry.source,
+            entry.destination,
+            entry.amount.toString(),
+            formatVnd(entry.amount),
+          ].any((value) => value.toLowerCase().contains(term));
+        }).toList();
+        final locale = MaterialLocalizations.of(context);
         return Center(
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 560),
             child: Column(
               children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 8, 20, 6),
+                  child: TextField(
+                    key: const Key('ledger-search'),
+                    controller: _search,
+                    textInputAction: TextInputAction.search,
+                    onChanged: (_) => setState(() {}),
+                    decoration: InputDecoration(
+                      labelText: 'Tìm ghi chú, hũ hoặc số tiền',
+                      prefixIcon: const Icon(Icons.search),
+                      suffixIcon: _search.text.isEmpty
+                          ? null
+                          : IconButton(
+                              tooltip: 'Xóa tìm kiếm',
+                              onPressed: () => setState(_search.clear),
+                              icon: const Icon(Icons.close),
+                            ),
+                    ),
+                  ),
+                ),
                 if (_filters.active)
                   Padding(
                     padding: const EdgeInsets.fromLTRB(20, 4, 12, 4),
@@ -213,7 +278,7 @@ class _LedgerPageState extends State<LedgerPage> {
                   child: entries.isEmpty
                       ? Center(
                           child: Text(
-                            _filters.active
+                            _filters.active || term.isNotEmpty
                                 ? 'Không có giao dịch phù hợp.'
                                 : 'Chưa có giao dịch.',
                           ),
@@ -223,11 +288,37 @@ class _LedgerPageState extends State<LedgerPage> {
                           itemCount: entries.length,
                           separatorBuilder: (_, _) =>
                               const SizedBox(height: 10),
-                          itemBuilder: (context, index) => _LedgerCard(
-                            entry: entries[index],
-                            onReverse: _reverse,
-                            onEditNote: _editNote,
-                            onRelated: _openRelated,
+                          keyboardDismissBehavior:
+                              ScrollViewKeyboardDismissBehavior.onDrag,
+                          itemBuilder: (context, index) => Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              if (index == 0 ||
+                                  !DateUtils.isSameDay(
+                                    entries[index - 1].createdAt,
+                                    entries[index].createdAt,
+                                  ))
+                                Padding(
+                                  padding: const EdgeInsets.only(
+                                    top: 4,
+                                    bottom: 6,
+                                  ),
+                                  child: Text(
+                                    locale.formatFullDate(
+                                      entries[index].createdAt,
+                                    ),
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .labelLarge,
+                                  ),
+                                ),
+                              _LedgerCard(
+                                entry: entries[index],
+                                onReverse: _reverse,
+                                onEditNote: _editNote,
+                                onRelated: _openRelated,
+                              ),
+                            ],
                           ),
                         ),
                 ),

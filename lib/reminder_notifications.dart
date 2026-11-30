@@ -26,8 +26,9 @@ class ReminderNotifications {
 
   bool syncFailed = false;
 
-  Future<void> sync([int? jarId]) async {
-    syncFailed = await _call<bool>('sync', {'jarId': jarId}) != true;
+  Future<void> sync([int? jarId, String? owner]) async {
+    syncFailed =
+        await _call<bool>('sync', {'jarId': jarId, 'owner': owner}) != true;
   }
 
   Future<T?> _call<T>(String method, [Object? arguments]) async {

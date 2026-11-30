@@ -71,7 +71,7 @@ flowchart LR
 
 [Bàn giao Android và kịch bản demo](docs/ban-giao-android.md)
 
-Bản Android `1.6.0+7` bổ sung góp ban đầu và lịch mặc định khi tạo hũ, sửa tên/biểu tượng, lý do hủy và lưu trữ, cùng tổng nạp/chi theo kỳ. Mở **Phân bổ tiền → Tổng nạp/chi theo kỳ** để xem theo tháng hoặc tự chọn khoảng ngày.
+Bản Android `1.7.0+8` thêm tài khoản, Tổng quan có cảnh báo và kỳ góp tiếp theo, tìm kiếm giao dịch và so sánh nạp/chi giữa hai kỳ. Từ **Thống kê → Tổng nạp/chi theo kỳ**, có thể mở sổ đã lọc đúng khoảng ngày và chỉ gồm các khoản với bên ngoài.
 
 ## Chạy app Android
 
@@ -83,6 +83,24 @@ flutter run
 ```
 
 App dùng một ví mô phỏng lưu trên thiết bị. Nạp thử **1.000.000 đ**, tạo hũ **Laptop** với mục tiêu **6.000.000 đ**, rồi góp **400.000 đ**. Ví còn **600.000 đ** và hũ có **400.000 đ** sau khi mở lại app.
+
+## Chạy dịch vụ tài khoản để demo
+
+Dùng Node.js 24 và Android Debug. Chạy lần lượt từ thư mục repo trong PowerShell, rồi giữ phiên máy chủ mở:
+
+```powershell
+adb reverse tcp:8788 tcp:8788
+$env:AUTH_JWT_SECRET = node -e "process.stdout.write(require('node:crypto').randomBytes(32).toString('hex'))"
+node server/accounts.mjs
+```
+
+Bấm **Đăng nhập** ở màn **Tổng quan** để đăng ký hoặc đăng nhập. App Debug mặc định gọi `http://127.0.0.1:8788` qua ADB. Khi có máy chủ HTTPS, truyền địa chỉ gốc bằng `--dart-define=ACCOUNT_API_URL=https://ten-may-chu` lúc chạy hoặc build Flutter. Giữ cùng bí mật JWT và tệp SQLite của máy chủ qua các lần khởi động. Có thể chọn đường dẫn khác bằng `AUTH_DB_PATH`.
+
+API dùng JWT ngắn hạn và lưu băm refresh token trong SQLite phía máy chủ. Hồ sơ chỉ cho phép chủ tài khoản đọc hoặc sửa. Phiên trên Android được mã hóa bằng khóa trong Android Keystore. Mỗi tài khoản có cơ sở dữ liệu ví và hũ riêng trên thiết bị. Dữ liệu khách từ bản cũ vẫn mở ở chế độ khách. Máy chủ lưu tài khoản và hồ sơ. Dữ liệu ví, hũ và sổ giao dịch nằm trên thiết bị, chưa có đồng bộ nhiều thiết bị.
+
+Đăng nhập và sửa hồ sơ cần máy chủ. Phiên còn hạn có thể mở sổ riêng khi mất mạng. Đăng xuất xóa phiên trên máy ngay và thu hồi phiên máy chủ nếu kết nối được. Chạy `node --test server/accounts.test.mjs server/plan_advice.test.mjs` để kiểm tra API.
+
+## Luồng nghiệp vụ
 
 Mở **Giao dịch của ví** hoặc **Giao dịch của hũ** để hủy một giao dịch. Sau khi xác nhận, sổ hiển thị cả giao dịch gốc đã hủy và bút toán đảo. Hũ đã lưu trữ xuất hiện ở cuối danh sách hũ. Mở hũ đó để xem số dư, xem giao dịch hoặc khôi phục.
 

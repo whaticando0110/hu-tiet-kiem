@@ -17,6 +17,29 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "vn.hu_tiet_kiem/session")
+            .setMethodCallHandler { call, result ->
+                ReminderAlarms.run {
+                    try {
+                        val app = applicationContext
+                        val answer = when (call.method) {
+                            "read" -> SessionVault(app).read()
+                            "save" -> SessionVault(app).save(requireNotNull(call.arguments as? String))
+                            "clear" -> SessionVault(app).clear()
+                            "activate" -> ReminderAlarms.activate(app, call.argument<String>("owner"),
+                                call.argument<Number>("expiresAt")?.toLong() ?: 0)
+                            else -> {
+                                runOnUiThread { result.notImplemented() }
+                                return@run
+                            }
+                        }
+                        runOnUiThread { result.success(answer as? String) }
+                    } catch (error: Exception) {
+                        Log.e("SavingsSession", "Account storage operation failed", error)
+                        runOnUiThread { result.error("SESSION_STORAGE", null, null) }
+                    }
+                }
+            }
         reminders = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "vn.hu_tiet_kiem/reminders").also { channel ->
             channel.setMethodCallHandler { call, result ->
                 when (call.method) {
@@ -24,16 +47,19 @@ class MainActivity : FlutterActivity() {
                     "requestPermission" -> requestNotificationPermission(result)
                     "takeLaunch" -> {
                         val launch = intent.takeIf { it.action == OPEN_REMINDER_ACTION }
-                        val jarId = launch?.data?.lastPathSegment?.toLongOrNull()?.takeIf { it > 0 }
+                        val jarId = launch?.let { ReminderAlarms.jarForActiveOwner(this, it.data) }
                         if (launch != null) setIntent(Intent(this, MainActivity::class.java))
                         result.success(jarId)
                     }
                     "sync" -> {
                         val id = call.argument<Number>("jarId")?.toLong()
+                        val owner = call.argument<String>("owner")
                         val app = applicationContext
                         ReminderAlarms.run {
                             try {
-                                ReminderAlarms.synchronize(app, id)
+                                if (owner == null || ReminderAlarms.matchesActiveOwner(app, owner)) {
+                                    ReminderAlarms.synchronize(app, id)
+                                }
                                 runOnUiThread { result.success(true) }
                             } catch (error: Exception) {
                                 Log.e("SavingsReminder", "Could not synchronize reminders", error)

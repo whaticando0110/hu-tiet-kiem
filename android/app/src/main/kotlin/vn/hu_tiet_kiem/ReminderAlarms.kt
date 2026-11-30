@@ -25,8 +25,47 @@ private const val SLOT = "scheduled_slot"
 
 internal object ReminderAlarms {
     private val worker = Executors.newSingleThreadExecutor()
+    private val ownerPattern = Regex("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
     fun run(work: () -> Unit) = worker.execute { work() }
+
+    private fun activeOwner(context: Context): String? {
+        val prefs = runtime(context)
+        val owner = prefs.getString("owner", "guest")
+        return owner?.takeIf {
+            it == "guest" || (ownerPattern.matches(it) &&
+                prefs.getLong("ownerExpiry", 0) > System.currentTimeMillis())
+        }
+    }
+
+    fun activate(context: Context, owner: String?, expiresAt: Long) {
+        val next = owner ?: "guest"
+        require(next == "guest" || ownerPattern.matches(next))
+        val prefs = runtime(context)
+        if ((activeOwner(context) ?: prefs.getString("owner", "guest")) != next) {
+            val current = prefs.getString("owner", "guest") ?: "guest"
+            val jarIds = prefs.all.keys.mapNotNull { key ->
+                key.takeIf { it.startsWith("slot:") }?.substringAfter(':')?.toLongOrNull()
+            }
+            jarIds.forEach { cancel(context, it, current) }
+            // A reminder delivered on its last day may have no upcoming slot.
+            context.getSystemService(NotificationManager::class.java).cancelAll()
+        }
+        check(prefs.edit().putString("owner", next).putLong("ownerExpiry", expiresAt).commit())
+    }
+
+    fun jarForActiveOwner(context: Context, uri: Uri?): Long? {
+        val segments = uri?.pathSegments ?: return null
+        val owner = when (segments.size) {
+            1 -> "guest"
+            2 -> segments.first()
+            else -> return null
+        }
+        if (owner != activeOwner(context)) return null
+        return segments.last().toLongOrNull()?.takeIf { it > 0 }
+    }
+
+    fun matchesActiveOwner(context: Context, owner: String) = owner == activeOwner(context)
 
     fun canNotify(context: Context): Boolean {
         val manager = context.getSystemService(NotificationManager::class.java)
@@ -100,8 +139,8 @@ internal object ReminderAlarms {
         set(Calendar.MILLISECOND, 0)
     }.timeInMillis
 
-    private fun cancel(context: Context, jarId: Long) {
-        pending(context, jarId, PendingIntent.FLAG_NO_CREATE)?.let {
+    private fun cancel(context: Context, jarId: Long, owner: String? = activeOwner(context)) {
+        pending(context, jarId, PendingIntent.FLAG_NO_CREATE, owner = owner)?.let {
             context.getSystemService(AlarmManager::class.java).cancel(it)
             it.cancel()
         }
@@ -114,8 +153,9 @@ internal object ReminderAlarms {
         if (Build.VERSION.SDK_INT >= 26) {
             manager.createNotificationChannel(NotificationChannel(CHANNEL_ID, "Nhắc góp", NotificationManager.IMPORTANCE_DEFAULT))
         }
+        val owner = activeOwner(context) ?: return
         val intent = Intent(context, MainActivity::class.java).setAction(OPEN_REMINDER_ACTION)
-            .setData(reminderUri(spec.id)).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .setData(reminderUri(spec.id, owner)).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         val tap = PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(context, CHANNEL_ID) else {
             @Suppress("DEPRECATION")
@@ -126,17 +166,21 @@ internal object ReminderAlarms {
             .setContentTitle("Đến lịch góp cho ${spec.name}")
             .setContentText("Mở hũ để xem và xác nhận khoản góp.")
             .setCategory(Notification.CATEGORY_REMINDER)
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setAutoCancel(true).setContentIntent(tap).build())
     }
 
-    private fun pending(context: Context, jarId: Long, flags: Int, slot: Long = 0): PendingIntent? {
+    private fun pending(context: Context, jarId: Long, flags: Int, slot: Long = 0,
+                        owner: String? = activeOwner(context)): PendingIntent? {
+        if (owner == null) return null
         val intent = Intent(context, ReminderReceiver::class.java).setAction(ALARM_ACTION)
-            .setData(reminderUri(jarId)).putExtra(SLOT, slot)
+            .setData(reminderUri(jarId, owner)).putExtra(SLOT, slot)
         return PendingIntent.getBroadcast(context, 0, intent, flags or PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_ONE_SHOT)
     }
 
-    private fun reminderUri(jarId: Long) = Uri.Builder().scheme("hutietkiem")
-        .authority("reminder").appendPath(jarId.toString()).build()
+    private fun reminderUri(jarId: Long, owner: String) = Uri.Builder().scheme("hutietkiem")
+        .authority("reminder").apply { if (owner != "guest") appendPath(owner) }
+        .appendPath(jarId.toString()).build()
 
     private fun runtime(context: Context) = context.getSharedPreferences("reminder_alarms", Context.MODE_PRIVATE)
 
@@ -144,7 +188,10 @@ internal object ReminderAlarms {
         (day.get(Calendar.MONTH) + 1) * 100 + day.get(Calendar.DATE)
 
     private fun readSpecs(context: Context, jarId: Long?): List<Spec> {
-        val path = context.getDatabasePath("hu_tiet_kiem.db")
+        val owner = activeOwner(context) ?: return emptyList()
+        val path = context.getDatabasePath(
+            if (owner == "guest") "hu_tiet_kiem.db" else "hu_tiet_kiem_${owner}.db"
+        )
         if (!path.isFile) return emptyList()
         SQLiteDatabase.openDatabase(path.path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
             if (db.version < 4) return emptyList()
@@ -186,7 +233,7 @@ class ReminderReceiver : BroadcastReceiver() {
         ReminderAlarms.run {
             try {
                 when (intent.action) {
-                    ALARM_ACTION -> intent.data?.lastPathSegment?.toLongOrNull()?.let {
+                    ALARM_ACTION -> ReminderAlarms.jarForActiveOwner(context, intent.data)?.let {
                         ReminderAlarms.deliver(context, it, intent.getLongExtra(SLOT, 0))
                     }
                     Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED,

@@ -525,6 +525,7 @@ class SavingsStore {
     DateTime? from,
     DateTime? through,
     String? relatedTo,
+    bool externalOnly = false,
   }) async {
     final accountId = jarId ?? _walletId;
     final clauses = [
@@ -533,6 +534,9 @@ class SavingsStore {
       if (from != null) 'entry.createdAt >= ?',
       if (through != null) 'entry.createdAt < ?',
       if (relatedTo != null) '(entry.eventId = ? OR entry.reversalOf = ?)',
+      if (externalOnly)
+        '''(entry.type IN ('DEPOSIT', 'SPEND') OR
+             (entry.type = 'REVERSAL' AND original.type IN ('DEPOSIT', 'SPEND')))''',
     ];
     final rows = await _database.rawQuery(
       '''
@@ -552,6 +556,7 @@ class SavingsStore {
         LEFT JOIN accounts dst ON dst.id = entry.destinationAccountId
         LEFT JOIN savings_jars srcJar ON srcJar.accountId = src.id
         LEFT JOIN savings_jars dstJar ON dstJar.accountId = dst.id
+        ${externalOnly ? 'LEFT JOIN ledger_events original ON original.eventId = entry.reversalOf' : ''}
        WHERE ${clauses.join(' AND ')}
        ORDER BY entry.seq DESC
     ''',
