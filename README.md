@@ -49,7 +49,7 @@ Nếu người dùng chỉ có thể góp 500.000 đ mỗi kỳ và phải giữ
 
 Bộ tính trên thiết bị tạo các phương án và cung cấp số tiền, ngày hạn chính thức. Chatbot nhận ưu tiên như *“Tôi có thể mua muộn hơn, nhưng mỗi tuần chỉ góp được 500.000 đ”* để giải thích vì sao phương án B phù hợp. Ứng dụng kiểm tra mã phương án do AI trả về trước khi hiển thị lời giải thích.
 
-Theo thiết kế, dịch vụ trung gian giữ khóa API và chỉ nhận ưu tiên cùng số liệu tóm tắt của hũ đang xem. Khi mất mạng hoặc dịch vụ lỗi, ứng dụng vẫn hiển thị bảng so sánh và dùng lời giải thích theo mẫu.
+Dịch vụ trung gian gọi Gemini bằng khóa API trên máy chủ. Yêu cầu gồm ưu tiên, số kỳ, khoản thiếu và hai phương án đã tính. Khi mất mạng hoặc dịch vụ lỗi, chọn một ưu tiên nhanh để app gợi ý ngay trên thiết bị. Với mô tả tự do, app hướng dẫn chọn một ưu tiên nhanh để tiếp tục.
 
 ```mermaid
 flowchart LR
@@ -66,6 +66,47 @@ flowchart LR
 
 | Đã hoàn thành | Hướng triển khai |
 | --- | --- |
-| Báo cáo phân tích, đặc tả nghiệp vụ và ca kiểm thử dự kiến. | Dựng ứng dụng Flutter/Dart, lưu ví, hũ và sổ giao dịch bằng SQLite. |
-| ERD cho ví, hũ, giao dịch, kế hoạch góp và nhắc nhở. | Kiểm thử bộ tính với dữ liệu Laptop và các trường hợp hết kỳ, đạt mục tiêu hoặc đổi số dư trong lúc xem trước. |
-| Prototype Figma của kịch bản Laptop. | Kết nối dịch vụ AI và kiểm thử fallback khi dùng trên Android. |
+| App Android mốc 6 có APK cài thử, kịch bản demo Laptop và bảng đối chiếu yêu cầu. | Cấu hình dịch vụ HTTPS khi cài trên điện thoại. |
+| Kiểm thử bộ tính với dữ liệu Laptop và các trường hợp hết kỳ, đạt mục tiêu hoặc đổi số dư trong lúc xem trước. | Kiểm thử luồng trên thiết bị thật. |
+
+[Bàn giao Android và kịch bản demo](docs/ban-giao-android.md)
+
+Bản Android `1.6.0+7` bổ sung góp ban đầu và lịch mặc định khi tạo hũ, sửa tên/biểu tượng, lý do hủy và lưu trữ, cùng tổng nạp/chi theo kỳ. Mở **Phân bổ tiền → Tổng nạp/chi theo kỳ** để xem theo tháng hoặc tự chọn khoảng ngày.
+
+## Chạy app Android
+
+Từ thư mục repo, với Android SDK và thiết bị hoặc máy ảo đã kết nối:
+
+```sh
+flutter pub get
+flutter run
+```
+
+App dùng một ví mô phỏng lưu trên thiết bị. Nạp thử **1.000.000 đ**, tạo hũ **Laptop** với mục tiêu **6.000.000 đ**, rồi góp **400.000 đ**. Ví còn **600.000 đ** và hũ có **400.000 đ** sau khi mở lại app.
+
+Mở **Giao dịch của ví** hoặc **Giao dịch của hũ** để hủy một giao dịch. Sau khi xác nhận, sổ hiển thị cả giao dịch gốc đã hủy và bút toán đảo. Hũ đã lưu trữ xuất hiện ở cuối danh sách hũ. Mở hũ đó để xem số dư, xem giao dịch hoặc khôi phục.
+
+Từ chi tiết hũ, mở **Kế hoạch góp** để chọn lịch, ngày hạn và mức góp. Khi có cảnh báo, chọn **Giữ hạn** hoặc **Giữ mức góp** để xem trước. **Xác nhận kế hoạch** chỉ lưu cấu hình vào SQLite. Ca Laptop dùng ngày cố định 16 và 17/11/2026, còn ứng dụng tính theo ngày trên thiết bị.
+
+Bật **Nhắc góp** trong kế hoạch và chọn giờ. Khi chạm vào thông báo Android, app mở màn góp của đúng hũ để bạn xác nhận. Giờ gửi có thể xê dịch theo cách Android lên lịch. Mở **Giao dịch của ví** để lọc theo hũ, loại và ngày. Màn **Phân bổ tiền** tính cả số dư của hũ đã lưu trữ.
+
+Chạy kiểm thử luồng trên một máy ảo dành cho kiểm thử. Ví dụ với PowerShell:
+
+```powershell
+$env:HUTIETKIEM_TEST_PACKAGE = '1'
+flutter build apk --debug
+flutter test --no-uninstall -d emulator-5554 integration_test/savings_flow_test.dart
+Remove-Item Env:HUTIETKIEM_TEST_PACKAGE
+```
+
+Bước build đầu tiên làm mới APK mà Flutter đọc trước khi chạy kiểm thử. Gói kiểm thử có mã `vn.hu_tiet_kiem.test`. Tạo APK cài đặt bằng `flutter build apk --debug` sau khi bỏ biến môi trường.
+
+Trên Windows, nếu Gradle không khởi động từ thư mục có dấu, chạy lệnh qua đường dẫn chỉ dùng ký tự ASCII, chẳng hạn ổ `subst` trỏ vào checkout.
+
+## Cấu hình gợi ý AI
+
+Dịch vụ cần Node.js 22 trở lên. Đặt `GEMINI_API_KEY` trong môi trường máy chủ, rồi khởi động bằng `node server/plan_advice.mjs`. Dịch vụ mặc định lắng nghe trên `127.0.0.1:8766` và hỗ trợ `GEMINI_MODEL` để đổi model. Kiểm thử dịch vụ cục bộ bằng `node --test server/plan_advice.test.mjs`.
+
+Trong app, mở **Kế hoạch góp → AI hỗ trợ chọn → Cấu hình dịch vụ AI** và lưu địa chỉ đầy đủ, ví dụ `https://ai.example.com/v1/plan-advice`. Khi triển khai cho điện thoại, đặt dịch vụ sau HTTPS với kiểm soát truy cập và hạn mức phù hợp để bảo vệ chi phí API. Khóa Gemini được giữ trên máy chủ.
+
+Để thử bản debug trên máy ảo Android hoặc thiết bị kết nối qua ADB, chạy `adb reverse tcp:8766 tcp:8766` và nhập `http://127.0.0.1:8766/v1/plan-advice`. Xóa ánh xạ bằng `adb reverse --remove tcp:8766` khi mô phỏng mất kết nối.
