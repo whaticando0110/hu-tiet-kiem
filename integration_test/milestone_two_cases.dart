@@ -302,7 +302,7 @@ void registerMilestoneTwoTests() {
     await store.reverse('old-contribution');
     await _balances(store, wallet: 1000000, jar: 0);
     final database = await openDatabase(path);
-    expect(await database.getVersion(), 6);
+    expect(await database.getVersion(), 7);
     expect(await database.rawQuery('PRAGMA foreign_key_check'), isEmpty);
   });
 }

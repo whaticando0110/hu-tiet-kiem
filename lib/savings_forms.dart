@@ -36,18 +36,30 @@ Future<bool> showAmountSheet(
   String noteLabel = 'Ghi chú (không bắt buộc)',
   String? Function(int)? preview,
   String? details,
+  DateTime? postingDay,
   int? initialAmount,
+  List<BudgetCategory> categories = const [],
+  String? optionLabel,
+  String? Function(int amount, bool selected)? featurePreview,
+  Future<void> Function(int, String, String, String?, bool)? submitFeatures,
+  List<int> suggestedAmounts = const [],
 }) => _showEntrySheet(
   context,
   _EntrySheet(
     title: title,
     action: action,
     details: details,
+    postingDay: postingDay,
     initialAmount: initialAmount,
     amountLabel: 'Số tiền',
     noteLabel: noteLabel,
     preview: preview,
     onSubmit: onSubmit,
+    categories: categories,
+    optionLabel: optionLabel,
+    featurePreview: featurePreview,
+    submitFeatures: submitFeatures,
+    suggestedAmounts: suggestedAmounts,
   ),
 );
 
@@ -161,6 +173,7 @@ class _EntrySheet extends StatefulWidget {
     required this.amountLabel,
     this.onSubmit,
     this.details,
+    this.postingDay,
     this.jarStore,
     this.editingJar,
     this.walletBalance,
@@ -168,12 +181,18 @@ class _EntrySheet extends StatefulWidget {
     this.noteLabel,
     this.preview,
     this.onJarCreated,
+    this.categories = const [],
+    this.optionLabel,
+    this.featurePreview,
+    this.submitFeatures,
+    this.suggestedAmounts = const [],
   });
 
   final String title;
   final String action;
   final String amountLabel;
   final String? details;
+  final DateTime? postingDay;
   final SavingsStore? jarStore;
   final SavingsJar? editingJar;
   final int? walletBalance;
@@ -182,6 +201,12 @@ class _EntrySheet extends StatefulWidget {
   final String? Function(int)? preview;
   final ValueChanged<int>? onJarCreated;
   final Future<void> Function(int, String, String)? onSubmit;
+  final List<BudgetCategory> categories;
+  final String? optionLabel;
+  final String? Function(int, bool)? featurePreview;
+  final Future<void> Function(int, String, String, String?, bool)?
+  submitFeatures;
+  final List<int> suggestedAmounts;
 
   @override
   State<_EntrySheet> createState() => _EntrySheetState();
@@ -201,6 +226,8 @@ class _EntrySheetState extends State<_EntrySheet> {
   String? _requestId;
   int? _lastSubmittedAmount;
   bool _saving = false;
+  bool _applyFeature = false;
+  String? _category;
   String? _error;
   bool get _creatingJar => widget.walletBalance != null;
 
@@ -238,7 +265,7 @@ class _EntrySheetState extends State<_EntrySheet> {
   Future<void> _submit() async {
     if (_saving || !_form.currentState!.validate()) return;
     final amount = parseVnd(_amount.text) ?? 0;
-    if (_lastSubmittedAmount != amount) {
+    if (_requestId == null || _lastSubmittedAmount != amount) {
       _lastSubmittedAmount = amount;
       _requestId = newLedgerRequestId();
     }
@@ -266,7 +293,18 @@ class _EntrySheetState extends State<_EntrySheet> {
           _color,
         );
       } else {
-        await widget.onSubmit!(amount, _requestId!, _note.text);
+        final submit = widget.submitFeatures;
+        if (submit != null) {
+          await submit(
+            amount,
+            _requestId!,
+            _note.text,
+            _category,
+            _applyFeature,
+          );
+        } else {
+          await widget.onSubmit!(amount, _requestId!, _note.text);
+        }
       }
       if (mounted) Navigator.of(context).pop(true);
     } on SavingsException catch (error) {
@@ -290,7 +328,8 @@ class _EntrySheetState extends State<_EntrySheet> {
     final theme = Theme.of(context);
     final amount = parseVnd(_amount.text) ?? 0;
     final preview = amount > 0 && amount <= maxEntryAmount
-        ? widget.preview?.call(amount)
+        ? widget.featurePreview?.call(amount, _applyFeature) ??
+              widget.preview?.call(amount)
         : null;
     return PopScope(
       canPop: !_saving,
@@ -327,6 +366,11 @@ class _EntrySheetState extends State<_EntrySheet> {
                   ),
                   if (widget.details case final details?) ...[
                     Text(details, style: theme.textTheme.bodyMedium),
+                    if (widget.postingDay case final day?)
+                      Text(
+                        'Ngày ghi sổ · ${MaterialLocalizations.of(context).formatShortDate(day)}',
+                        style: theme.textTheme.bodySmall,
+                      ),
                     const SizedBox(height: 12),
                   ],
                   if (widget.jarStore != null) ...[
@@ -415,7 +459,10 @@ class _EntrySheetState extends State<_EntrySheet> {
                         suffixText: 'đ',
                       ),
                       validator: validateVnd,
-                      onChanged: widget.preview == null
+                      onChanged:
+                          !_creatingJar &&
+                              widget.preview == null &&
+                              widget.featurePreview == null
                           ? null
                           : (_) => setState(() {}),
                       onFieldSubmitted: _creatingJar || widget.noteLabel != null
@@ -435,6 +482,60 @@ class _EntrySheetState extends State<_EntrySheet> {
                       ),
                     ),
                   ],
+                  if (widget.suggestedAmounts.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      children: [
+                        for (final value in widget.suggestedAmounts)
+                          ActionChip(
+                            label: Text(formatVnd(value)),
+                            onPressed: _saving
+                                ? null
+                                : () => setState(
+                                    () => _amount.text = value.toString(),
+                                  ),
+                          ),
+                      ],
+                    ),
+                  ],
+                  if (widget.categories.isNotEmpty) ...[
+                    const SizedBox(height: 12),
+                    DropdownButtonFormField<String>(
+                      initialValue: _category,
+                      decoration: const InputDecoration(
+                        labelText: 'Danh mục chi',
+                      ),
+                      items: [
+                        const DropdownMenuItem(
+                          value: null,
+                          child: Text('Chưa phân loại'),
+                        ),
+                        for (final category in widget.categories)
+                          DropdownMenuItem(
+                            value: category.id,
+                            child: Text(category.name),
+                          ),
+                      ],
+                      onChanged: _saving
+                          ? null
+                          : (id) => setState(() {
+                              _category = id;
+                              _requestId = null;
+                            }),
+                    ),
+                  ],
+                  if (widget.optionLabel case final label?)
+                    SwitchListTile(
+                      title: Text(label),
+                      value: _applyFeature,
+                      onChanged: _saving
+                          ? null
+                          : (value) => setState(() {
+                              _applyFeature = value;
+                              _requestId = null;
+                            }),
+                    ),
                   if (preview != null) ...[
                     const SizedBox(height: 8),
                     Text(preview),
@@ -473,6 +574,14 @@ class _EntrySheetState extends State<_EntrySheet> {
                         amount <= widget.walletBalance!
                             ? 'Ví sau khi góp ${formatVnd(widget.walletBalance! - amount)}'
                             : 'Khoản góp vượt số dư ví đã hiển thị.',
+                      ),
+                    if (amount > 0 &&
+                        amount <= maxEntryAmount &&
+                        _initialAmount != null)
+                      Text(
+                        amount <= _initialAmount!
+                            ? 'Khoản góp ban đầu đã đủ mục tiêu.'
+                            : 'Gợi ý kế hoạch: ${formatVnd(suggestedDailyContribution(amount, _initialAmount!, widget.jarStore!.today, _deadline))} mỗi ngày.',
                       ),
                   ],
                   if (_error case final error?) ...[

@@ -12,6 +12,8 @@ class LedgerPage extends StatefulWidget {
     this.externalOnly = false,
     this.embedded = false,
     this.onChanged,
+    this.expenseCategory,
+    this.expenseCategoryName,
   });
 
   final SavingsStore store;
@@ -20,6 +22,8 @@ class LedgerPage extends StatefulWidget {
   final bool externalOnly;
   final bool embedded;
   final VoidCallback? onChanged;
+  final String? expenseCategory;
+  final String? expenseCategoryName;
 
   @override
   State<LedgerPage> createState() => _LedgerPageState();
@@ -42,6 +46,8 @@ class _LedgerPageState extends State<LedgerPage> {
     from: _filters.range?.start,
     through: _filters.range?.end,
     externalOnly: widget.externalOnly,
+    onlyExpenses: widget.expenseCategoryName != null,
+    expenseCategory: widget.expenseCategory,
   );
 
   void _refresh() {
@@ -149,7 +155,10 @@ class _LedgerPageState extends State<LedgerPage> {
 
   Future<void> _openFilters() async {
     try {
-      final jars = widget.jar == null && !widget.externalOnly
+      final jars =
+          widget.jar == null &&
+              !widget.externalOnly &&
+              widget.expenseCategoryName == null
           ? (await widget.store.readOverview()).jars
           : <SavingsJar>[];
       if (!mounted) return;
@@ -160,7 +169,10 @@ class _LedgerPageState extends State<LedgerPage> {
         builder: (_) => _FilterSheet(
           filters: _filters,
           jars: jars,
-          showAccount: widget.jar == null && !widget.externalOnly,
+          showAccount:
+              widget.jar == null &&
+              !widget.externalOnly &&
+              widget.expenseCategoryName == null,
           today: widget.store.today,
         ),
       );
@@ -185,13 +197,14 @@ class _LedgerPageState extends State<LedgerPage> {
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(
       title: Text(
-        widget.externalOnly
-            ? 'Nạp và chi theo kỳ'
-            : widget.embedded
-            ? 'Lịch sử giao dịch'
-            : widget.jar == null
-            ? 'Giao dịch của ví'
-            : 'Giao dịch của hũ',
+        widget.expenseCategoryName ??
+            (widget.externalOnly
+                ? 'Nạp và chi theo kỳ'
+                : widget.embedded
+                ? 'Lịch sử giao dịch'
+                : widget.jar == null
+                ? 'Giao dịch của ví'
+                : 'Giao dịch của hũ'),
       ),
       actions: [
         IconButton(

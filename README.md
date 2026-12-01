@@ -4,6 +4,13 @@
 
 Khi bỏ lỡ một kỳ góp, người dùng cần biết còn thiếu bao nhiêu, phải góp thêm bao nhiêu để kịp hạn, hoặc có thể dời hạn đến ngày nào. Hũ tiết kiệm thông minh dự báo khoản thiếu, so sánh các phương án và cho xem tác động trước khi người dùng áp dụng.
 
+## Trình bày bản 1.9.2+12
+
+- [PowerPoint 15 slide](docs/demo/Thuyet_trinh_Hu_Tiet_Kiem_Thong_Minh_15_slide.pptx)
+- [Video demo 64 giây](docs/demo/Demo_Hu_Tiet_Kiem_AI_Tich_Hop.mp4)
+
+Để mở video từ slide cuối, tải hai tệp vào cùng một thư mục. Để chạy lại ca Laptop, chọn **Thử sổ mẫu** trên màn **Tổng quan**, mở cảnh báo Laptop rồi chọn **AI hỗ trợ chọn**.
+
 ## Giao diện prototype
 
 | Cảnh báo thiếu hụt | So sánh phương án |
@@ -49,7 +56,7 @@ Nếu người dùng chỉ có thể góp 500.000 đ mỗi kỳ và phải giữ
 
 Bộ tính trên thiết bị tạo các phương án và cung cấp số tiền, ngày hạn chính thức. Chatbot nhận ưu tiên như *“Tôi có thể mua muộn hơn, nhưng mỗi tuần chỉ góp được 500.000 đ”* để giải thích vì sao phương án B phù hợp. Ứng dụng kiểm tra mã phương án do AI trả về trước khi hiển thị lời giải thích.
 
-Dịch vụ trung gian gọi Gemini bằng khóa API trên máy chủ. Yêu cầu gồm ưu tiên, số kỳ, khoản thiếu và hai phương án đã tính. Khi mất mạng hoặc dịch vụ lỗi, chọn một ưu tiên nhanh để app gợi ý ngay trên thiết bị. Với mô tả tự do, app hướng dẫn chọn một ưu tiên nhanh để tiếp tục.
+AI tích hợp nhận diện ưu tiên từ nút chọn hoặc mô tả tiếng Việt ngay trên thiết bị. Người dùng có thể kết nối thêm dịch vụ Gemini qua API riêng. Nếu dịch vụ không phản hồi hoặc mất mạng, app dùng lại AI tích hợp.
 
 ```mermaid
 flowchart LR
@@ -96,11 +103,47 @@ node server/accounts.mjs
 
 Bấm **Đăng nhập** ở màn **Tổng quan** để đăng ký hoặc đăng nhập. App Debug mặc định gọi `http://127.0.0.1:8788` qua ADB. Khi có máy chủ HTTPS, truyền địa chỉ gốc bằng `--dart-define=ACCOUNT_API_URL=https://ten-may-chu` lúc chạy hoặc build Flutter. Giữ cùng bí mật JWT và tệp SQLite của máy chủ qua các lần khởi động. Có thể chọn đường dẫn khác bằng `AUTH_DB_PATH`.
 
-API dùng JWT ngắn hạn và lưu băm refresh token trong SQLite phía máy chủ. Hồ sơ chỉ cho phép chủ tài khoản đọc hoặc sửa. Phiên trên Android được mã hóa bằng khóa trong Android Keystore. Mỗi tài khoản có cơ sở dữ liệu ví và hũ riêng trên thiết bị. Dữ liệu khách từ bản cũ vẫn mở ở chế độ khách. Máy chủ lưu tài khoản và hồ sơ. Dữ liệu ví, hũ và sổ giao dịch nằm trên thiết bị, chưa có đồng bộ nhiều thiết bị.
+API dùng JWT ngắn hạn và lưu băm refresh token trong SQLite phía máy chủ. Hồ sơ chỉ cho phép chủ tài khoản đọc hoặc sửa. Phiên trên Android được mã hóa bằng khóa trong Android Keystore. Mỗi tài khoản có cơ sở dữ liệu ví và hũ riêng trên thiết bị. Dữ liệu khách từ bản cũ vẫn mở ở chế độ khách. Từ bản 1.8, tài khoản có thể bật đồng bộ sổ với máy chủ.
 
 Đăng nhập và sửa hồ sơ cần máy chủ. Phiên còn hạn có thể mở sổ riêng khi mất mạng. Đăng xuất xóa phiên trên máy ngay và thu hồi phiên máy chủ nếu kết nối được. Chạy `node --test server/accounts.test.mjs server/plan_advice.test.mjs` để kiểm tra API.
 
+### Bản 1.9.0+10
+
+Từ **Tổng quan**, mở **Ngân sách** để quản lý danh mục, hạn mức tháng và mở các khoản chi từ thanh ngân sách. Mục **Quy tắc tiết kiệm** có chia tiền nạp theo tỷ lệ hoặc số tiền cố định, làm tròn khoản chi và lịch góp theo tuần hoặc tháng. **Thử sổ mẫu** mở một sổ có sẵn kịch bản Laptop. **Hũ nhóm** xuất hiện khi đăng nhập và cần dịch vụ tài khoản 1.9 hoạt động.
+
+Xem [đối chiếu báo cáo cũ, rubric và Figma](docs/bo-sung-1.9.md) để chạy các kịch bản demo.
+
 ## Luồng nghiệp vụ
+
+### Đồng bộ ví và hũ từ bản 1.8.0
+
+Chạy dịch vụ tài khoản từ cùng phiên bản mã nguồn với app. Trên app, đăng nhập rồi mở biểu tượng đám mây trên **Tổng quan** và chọn **Bật đồng bộ**. Tùy chọn lưu theo tài khoản trên từng thiết bị. Ví khách dùng dữ liệu cục bộ. Sổ đồng bộ gồm ví, hũ, giao dịch, kế hoạch góp, ngân sách và quy tắc tiết kiệm. Giờ nhắc Android và cấu hình AI lưu theo thiết bị.
+
+Khi mất mạng, app tiếp tục ghi SQLite. App kiểm tra khi mở lại, sau thay đổi hoặc mỗi 30 giây khi đang dùng. Khi tải được một bản mới từ máy chủ, chọn **Tải bản máy chủ** để mở bản mới. Nếu hai máy cùng sửa, app báo xung đột. Bạn có thể tiếp tục dùng sổ cục bộ hoặc tải sổ máy chủ. Trước khi thay sổ, app giữ nguyên bản cục bộ để đối chiếu trong mục **Bản giữ lại**. Sổ bên máy chủ giữ nguyên lịch sử đã xác nhận.
+
+| API cùng dịch vụ tài khoản | Chức năng |
+| --- | --- |
+| `GET /v2/ledger` | Trả `revision` và dữ liệu đồng bộ của chủ phiên, gồm `book_features`. |
+| `PUT /v2/ledger` | Nhận `baseRevision`, `operationId` và `book`. Máy chủ kiểm tra toàn vẹn sổ và ghi cùng biên nhận trong một transaction. |
+| `GET /v1/wallet` | Đọc số dư ví và tổng tiền, tính từ sổ đã xác nhận. |
+| `GET /v1/jars`, `GET /v1/jars/{id}` | Đọc danh sách hoặc chi tiết hũ thuộc chủ phiên. |
+| `GET /v1/transactions` | Đọc các giao dịch của chủ phiên, mới nhất trước. |
+| `GET`, `POST /v1/groups` và các tuyến con | Đọc hũ theo quyền thành viên, tạo hũ, dùng lời mời, góp từ ví và xử lý yêu cầu rút trên máy chủ. |
+
+Các tuyến yêu cầu `Authorization: Bearer <accessToken>`. Chủ sổ lấy từ JWT hợp lệ và phiên trong cơ sở dữ liệu máy chủ. `409 revision_conflict` báo máy khách dùng phiên bản cũ. Gửi lại cùng `operationId` và dữ liệu nhận cùng kết quả. `422` báo sổ vi phạm ràng buộc, ví dụ chi vượt dư, ghi trùng yêu cầu hoặc sửa nội dung tài chính của một giao dịch đã xác nhận. Bộ đồng bộ theo phiên bản giới hạn mỗi yêu cầu ở 1 MiB. Việc hợp nhất hai nhánh và phân trang sổ lớn thuộc phần mở rộng.
+
+Sổ 1.8 dùng `/v1/ledger`. Sau khi sổ được ghi ở 1.9, tuyến đọc/ghi đồng bộ cũ trả `426` để thiết bị dùng bản hỗ trợ cấu trúc mới. App 1.9 có thể gửi lại một yêu cầu 1.8 còn lưu trước khi đồng bộ qua v2.
+
+Để chạy ca đồng bộ trên máy ảo dùng dịch vụ cục bộ vừa bật:
+
+```powershell
+$env:HUTIETKIEM_TEST_PACKAGE = '1'
+flutter test --no-uninstall -d emulator-5554 --dart-define=BOOK_SYNC_TEST_SERVER=true integration_test/financial_sync_test.dart
+Remove-Item Env:HUTIETKIEM_TEST_PACKAGE
+node --test server/accounts.test.mjs server/financial_books.test.mjs server/plan_advice.test.mjs server/group_jars.test.mjs
+```
+
+### Sổ, kế hoạch và nhắc góp
 
 Mở **Giao dịch của ví** hoặc **Giao dịch của hũ** để hủy một giao dịch. Sau khi xác nhận, sổ hiển thị cả giao dịch gốc đã hủy và bút toán đảo. Hũ đã lưu trữ xuất hiện ở cuối danh sách hũ. Mở hũ đó để xem số dư, xem giao dịch hoặc khôi phục.
 
@@ -121,10 +164,12 @@ Bước build đầu tiên làm mới APK mà Flutter đọc trước khi chạy
 
 Trên Windows, nếu Gradle không khởi động từ thư mục có dấu, chạy lệnh qua đường dẫn chỉ dùng ký tự ASCII, chẳng hạn ổ `subst` trỏ vào checkout.
 
-## Cấu hình gợi ý AI
+## AI hỗ trợ kế hoạch góp
+
+Mở **Kế hoạch góp → AI hỗ trợ chọn**. AI tích hợp chạy ngay trên Android. Chọn một ưu tiên hoặc tự mô tả bằng tiếng Việt, ví dụ “Mình có thể mua muộn hơn nhưng chỉ góp tối đa 500.000 đ mỗi tuần”. Mô hình nhận diện ý định trên thiết bị sẽ chọn từ các phương án đã tính. Khi giới hạn tiền và hạn không thể cùng đáp ứng, trợ lý hỏi người dùng điều gì có thể đổi. Hũ đang đúng tiến độ hoặc đã đạt mục tiêu cũng có nhận xét trong trợ lý.
 
 Dịch vụ cần Node.js 22 trở lên. Đặt `GEMINI_API_KEY` trong môi trường máy chủ, rồi khởi động bằng `node server/plan_advice.mjs`. Dịch vụ mặc định lắng nghe trên `127.0.0.1:8766` và hỗ trợ `GEMINI_MODEL` để đổi model. Kiểm thử dịch vụ cục bộ bằng `node --test server/plan_advice.test.mjs`.
 
-Trong app, mở **Kế hoạch góp → AI hỗ trợ chọn → Cấu hình dịch vụ AI** và lưu địa chỉ đầy đủ, ví dụ `https://ai.example.com/v1/plan-advice`. Khi triển khai cho điện thoại, đặt dịch vụ sau HTTPS với kiểm soát truy cập và hạn mức phù hợp để bảo vệ chi phí API. Khóa Gemini được giữ trên máy chủ.
+Để kết nối Gemini qua máy chủ hoặc API tư vấn tương thích, mở **Kế hoạch góp → AI hỗ trợ chọn → Kết nối API riêng** và lưu địa chỉ đầy đủ, ví dụ `https://ai.example.com/v1/plan-advice`. **Chỉnh API riêng → Dùng AI tích hợp** chuyển về chế độ trên thiết bị. App tự dùng AI tích hợp khi mất kết nối hoặc phản hồi từ API lỗi. Khi triển khai cho điện thoại, đặt dịch vụ sau HTTPS với kiểm soát truy cập và hạn mức phù hợp để bảo vệ chi phí API. Khóa Gemini được giữ trên máy chủ.
 
 Để thử bản debug trên máy ảo Android hoặc thiết bị kết nối qua ADB, chạy `adb reverse tcp:8766 tcp:8766` và nhập `http://127.0.0.1:8766/v1/plan-advice`. Xóa ánh xạ bằng `adb reverse --remove tcp:8766` khi mô phỏng mất kết nối.

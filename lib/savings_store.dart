@@ -5,6 +5,9 @@ import 'package:sqflite/sqflite.dart';
 
 import 'savings_plan.dart';
 
+part 'financial_sync_sqlite.dart';
+part 'budget_and_rules_store.dart';
+
 const maxEntryAmount = 999999999999;
 final _requestRandom = Random.secure();
 
@@ -110,6 +113,7 @@ class LedgerEntry {
     this.note,
     this.sourceAccountId,
     this.destinationAccountId,
+    this.groupTransfer = false,
   });
 
   final String id;
@@ -125,8 +129,10 @@ class LedgerEntry {
   final String? note;
   final int? sourceAccountId;
   final int? destinationAccountId;
+  final bool groupTransfer;
 
-  bool get canReverse => reversalOf == null && !reversed && !hasArchivedJar;
+  bool get canReverse =>
+      reversalOf == null && !reversed && !hasArchivedJar && !groupTransfer;
 }
 
 typedef WalletPeriodTotals = ({int deposits, int spending});
@@ -144,6 +150,7 @@ class SavingsStore {
   final Database _database;
   final DateTime Function() _now;
   final Future<void> Function(int)? _onReminderChanged;
+  void Function()? onBookChanged;
 
   DateTime get today => civilDay(_now());
 
@@ -154,7 +161,7 @@ class SavingsStore {
   }) async {
     final database = await openDatabase(
       path ?? 'hu_tiet_kiem.db',
-      version: 6,
+      version: 7,
       onConfigure: (database) => database.execute('PRAGMA foreign_keys = ON'),
       onCreate: (database, version) async {
         await _createV1(database);
@@ -283,6 +290,14 @@ class SavingsStore {
       await database.execute(
         'CREATE INDEX ledger_created ON ledger_events(createdAt)',
       );
+    }
+    if (from < 7 && to >= 7) {
+      await database.execute('''
+        CREATE TABLE book_features (
+          name TEXT PRIMARY KEY,
+          value TEXT NOT NULL
+        )
+      ''');
     }
   }
 
@@ -483,6 +498,7 @@ class SavingsStore {
       );
       if (count == 0) await transaction.insert('savings_plans', values);
     });
+    onBookChanged?.call();
     await _onReminderChanged?.call(expected.jarId);
   }
 
@@ -526,6 +542,9 @@ class SavingsStore {
     DateTime? through,
     String? relatedTo,
     bool externalOnly = false,
+    String? expenseCategory,
+    bool onlyExpenses = false,
+    int? limit,
   }) async {
     final accountId = jarId ?? _walletId;
     final clauses = [
@@ -537,11 +556,14 @@ class SavingsStore {
       if (externalOnly)
         '''(entry.type IN ('DEPOSIT', 'SPEND') OR
              (entry.type = 'REVERSAL' AND original.type IN ('DEPOSIT', 'SPEND')))''',
+      if (onlyExpenses) "(entry.type = 'SPEND' OR original.type = 'SPEND')",
+      if (onlyExpenses)
+        expenseCategory == null ? 'tagged.name IS NULL' : 'tagged.value = ?',
     ];
     final rows = await _database.rawQuery(
       '''
       SELECT entry.eventId, entry.amount, entry.type, entry.createdAt, entry.reversalOf,
-             entry.note, entry.sourceAccountId, entry.destinationAccountId,
+             entry.note, entry.sourceAccountId, entry.destinationAccountId, entry.requestId,
              coalesce(entry.reversalReason, (
                 SELECT inverse.reversalReason FROM ledger_events inverse
                  WHERE inverse.reversalOf = entry.eventId
@@ -556,9 +578,11 @@ class SavingsStore {
         LEFT JOIN accounts dst ON dst.id = entry.destinationAccountId
         LEFT JOIN savings_jars srcJar ON srcJar.accountId = src.id
         LEFT JOIN savings_jars dstJar ON dstJar.accountId = dst.id
-        ${externalOnly ? 'LEFT JOIN ledger_events original ON original.eventId = entry.reversalOf' : ''}
+        ${externalOnly || onlyExpenses ? 'LEFT JOIN ledger_events original ON original.eventId = entry.reversalOf' : ''}
+        ${onlyExpenses ? "LEFT JOIN book_features tagged ON tagged.name = 'expense.' || coalesce(original.eventId, entry.eventId)" : ''}
        WHERE ${clauses.join(' AND ')}
        ORDER BY entry.seq DESC
+       ${limit == null ? '' : 'LIMIT ?'}
     ''',
       [
         accountId,
@@ -567,6 +591,9 @@ class SavingsStore {
         if (from != null) _localDay(from),
         if (through != null) _localDay(through, 1),
         if (relatedTo != null) ...[relatedTo, relatedTo],
+        if (onlyExpenses && expenseCategory != null)
+          jsonEncode(expenseCategory),
+        ?limit,
       ],
     );
     return [
@@ -589,6 +616,8 @@ class SavingsStore {
           destinationAccountId: row['destinationAccountId'] as int?,
           reversed: row['reversed'] == 1,
           hasArchivedJar: row['archived'] == 1,
+          groupTransfer:
+              (row['requestId'] as String?)?.startsWith('group-') ?? false,
         ),
     ];
   }
@@ -660,6 +689,7 @@ class SavingsStore {
         note: description,
       );
     });
+    onBookChanged?.call();
     await _syncMovementReminder(source, destination);
   }
 
@@ -671,6 +701,7 @@ class SavingsStore {
       whereArgs: [eventId],
     );
     if (count == 0) throw const SavingsException('Không tìm thấy giao dịch.');
+    onBookChanged?.call();
   }
 
   Future<void> reverse(String eventId, {String? reason}) async {
@@ -685,6 +716,9 @@ class SavingsStore {
         throw const SavingsException('Không tìm thấy giao dịch.');
       }
       final original = originals.single;
+      if ((original['requestId'] as String?)?.startsWith('group-') == true) {
+        throw const SavingsException('Giao dịch hũ nhóm do máy chủ quản lý.');
+      }
       final source = original['destinationAccountId'] as int?;
       final destination = original['sourceAccountId'] as int?;
       if (original['type'] == LedgerKind.reversal.code) {
@@ -710,6 +744,7 @@ class SavingsStore {
       );
       return (source, destination);
     });
+    onBookChanged?.call();
     await _syncMovementReminder(accounts.$1, accounts.$2);
   }
 
@@ -790,7 +825,7 @@ class SavingsStore {
       throw const SavingsException('Tiền góp ban đầu nằm ngoài giới hạn.');
     }
     final due = deadline == null ? null : civilDay(deadline);
-    return _database.transaction((transaction) async {
+    final jarId = await _database.transaction((transaction) async {
       if (requestId != null) {
         final previous = await transaction.query(
           'savings_jars',
@@ -826,16 +861,24 @@ class SavingsStore {
         );
       }
       if (due != null) {
-        final remaining = max(0, targetAmount - initialContribution);
-        final days = due.difference(start).inDays + 1;
         await transaction.insert('savings_plans', {
           'jarId': id,
           'deadline': due.millisecondsSinceEpoch,
-          'amount': max(1, (remaining + days - 1) ~/ days),
+          'amount': max(
+            1,
+            suggestedDailyContribution(
+              targetAmount,
+              initialContribution,
+              start,
+              due,
+            ),
+          ),
         });
       }
       return id;
     });
+    onBookChanged?.call();
+    return jarId;
   }
 
   Future<void> updateJarAppearance(
@@ -860,6 +903,7 @@ class SavingsStore {
         whereArgs: [jarId],
       );
     });
+    onBookChanged?.call();
   }
 
   Future<void> updateTarget(int jarId, int targetAmount) async {
@@ -873,6 +917,7 @@ class SavingsStore {
         whereArgs: [jarId],
       );
     });
+    onBookChanged?.call();
     await _onReminderChanged?.call(jarId);
   }
 
@@ -911,6 +956,7 @@ class SavingsStore {
         whereArgs: [jarId],
       );
     });
+    onBookChanged?.call();
     await _onReminderChanged?.call(jarId);
   }
 

@@ -88,13 +88,12 @@ class OverviewSections extends StatelessWidget {
             const SizedBox(height: 12),
             Card(
               margin: EdgeInsets.zero,
-              color: const Color(0xffffedcf),
+              color: const Color(0xFFFFEECF),
               child: ListTile(
                 key: const Key('overview-risk'),
-                leading: const Icon(
-                  Icons.warning_amber_rounded,
-                  color: Color(0xff863f11),
-                ),
+                iconColor: const Color(0xFF784316),
+                textColor: const Color(0xFF60370E),
+                leading: const Icon(Icons.warning_amber_rounded),
                 title: Text('${risk.jar.name} cần xem lại'),
                 subtitle: Text(
                   'Dự kiến thiếu ${formatVnd(risk.progress.shortfall)} · Hạn ${locale.formatCompactDate(risk.jar.plan!.deadline)}',

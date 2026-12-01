@@ -156,3 +156,13 @@ PlanProgress calculatePlan({
 
 int _divideUp(int amount, int divisor) =>
     amount == 0 ? 0 : (amount - 1) ~/ divisor + 1;
+
+int suggestedDailyContribution(
+  int target,
+  int initial,
+  DateTime from,
+  DateTime deadline,
+) => _divideUp(
+  max(0, target - initial),
+  max(1, civilDay(deadline).difference(civilDay(from)).inDays + 1),
+);

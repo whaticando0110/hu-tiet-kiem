@@ -78,6 +78,15 @@ internal object ReminderAlarms {
     fun synchronize(context: Context, jarId: Long? = null, force: Boolean = false) {
         val specs = readSpecs(context, jarId)
         if (jarId != null && specs.isEmpty()) cancel(context, jarId)
+        if (jarId == null) {
+            val known = specs.map { it.id }.toSet()
+            runtime(context).all.keys.mapNotNull { key ->
+                key.takeIf { it.startsWith("slot:") }?.substringAfter(':')?.toLongOrNull()
+            }.filter { it !in known }.forEach { cancel(context, it) }
+            context.getSystemService(NotificationManager::class.java).activeNotifications
+                .filter { it.tag?.toLongOrNull() !in known && it.notification.category == Notification.CATEGORY_REMINDER }
+                .forEach { context.getSystemService(NotificationManager::class.java).cancel(it.tag, it.id) }
+        }
         specs.forEach { schedule(context, it, force) }
     }
 

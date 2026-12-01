@@ -95,7 +95,7 @@ class _SavingsPlanPageState extends State<SavingsPlanPage> {
     SavingsPlan proposal, {
     PlanAdjustment? adjustment,
   }) async {
-    final saved = await Navigator.of(context).push<bool>(
+    final saved = await Navigator.of(context).push<SavingsPlan>(
       MaterialPageRoute(
         builder: (_) => _PlanPreviewPage(
           store: widget.store,
@@ -107,16 +107,25 @@ class _SavingsPlanPageState extends State<SavingsPlanPage> {
     );
     if (!mounted) return;
     _refresh();
-    if (saved == true) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('Đã lưu kế hoạch góp.')));
+    if (saved != null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Đã áp dụng kế hoạch · ${_date(saved.deadline)} · ${formatVnd(saved.amount)}/kỳ. Số dư hũ giữ nguyên.',
+          ),
+        ),
+      );
     }
   }
 
   Future<void> _openAdvice(PlanSnapshot snapshot, PlanProgress progress) async {
     final selected = await Navigator.of(context).push<PlanAdjustment>(
       MaterialPageRoute(
-        builder: (_) => PlanAdvicePage(store: widget.store, progress: progress),
+        builder: (_) => PlanAdvicePage(
+          jarName: widget.jar.name,
+          store: widget.store,
+          progress: progress,
+        ),
       ),
     );
     if (!mounted || selected == null) return;
@@ -173,6 +182,12 @@ class _SavingsPlanPageState extends State<SavingsPlanPage> {
                     title: Text('Đã đạt mục tiêu'),
                   ),
                 ),
+              if (!snapshot.archived)
+                FilledButton.tonalIcon(
+                  onPressed: () => _openAdvice(snapshot, progress),
+                  icon: const Icon(Icons.auto_awesome_outlined),
+                  label: const Text('AI hỗ trợ chọn'),
+                ),
               _PlanCard(
                 key: const Key('current-plan'),
                 title: 'Kế hoạch hiện tại',
@@ -191,13 +206,6 @@ class _SavingsPlanPageState extends State<SavingsPlanPage> {
                       proposal: progress.option(adjustment),
                       onPreview: (proposal) =>
                           _preview(snapshot, proposal, adjustment: adjustment),
-                    ),
-                  if (progress.keepDeadline != null ||
-                      progress.keepAmount != null)
-                    OutlinedButton.icon(
-                      onPressed: () => _openAdvice(snapshot, progress),
-                      icon: const Icon(Icons.auto_awesome_outlined),
-                      label: const Text('AI hỗ trợ chọn'),
                     ),
                 ],
                 OutlinedButton.icon(
@@ -265,15 +273,18 @@ class _PlanCard extends StatelessWidget {
     required this.title,
     required this.plan,
     required this.progress,
+    this.emphasized = false,
   });
 
   final String title;
   final SavingsPlan plan;
   final PlanProgress progress;
+  final bool emphasized;
 
   @override
   Widget build(BuildContext context) => Card.outlined(
     margin: EdgeInsets.zero,
+    color: emphasized ? Theme.of(context).colorScheme.secondaryContainer : null,
     child: Padding(
       padding: const EdgeInsets.all(16),
       child: Column(
@@ -496,7 +507,7 @@ class _PlanPreviewPageState extends State<_PlanPreviewPage> {
     });
     try {
       await widget.store.savePlan(expected: _snapshot, proposal: proposal);
-      if (mounted) Navigator.of(context).pop(true);
+      if (mounted) Navigator.of(context).pop(proposal);
     } on PlanChanged catch (change) {
       if (!mounted) return;
       final latest = change.current;
@@ -568,6 +579,7 @@ class _PlanPreviewPageState extends State<_PlanPreviewPage> {
                 title: 'Sau thay đổi',
                 plan: proposal,
                 progress: _progress(_snapshot, proposal),
+                emphasized: true,
               ),
             _Metric('Số dư hũ', formatVnd(_snapshot.balance)),
             const Text('Xác nhận chỉ lưu kế hoạch và giữ nguyên số dư.'),

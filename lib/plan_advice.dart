@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
+import 'plan_advice_intent.dart';
 import 'savings_plan.dart';
 
 const defaultPlanAdviceUrl = String.fromEnvironment('SAVINGS_ADVICE_URL');
@@ -52,12 +53,12 @@ class PlanAdviceResult {
   const PlanAdviceResult({
     required this.choice,
     required this.explanation,
-    this.fromAi = false,
+    this.fromApi = false,
   });
 
   final PlanAdjustment? choice;
   final String explanation;
-  final bool fromAi;
+  final bool fromApi;
 }
 
 class PlanAdviceService {
@@ -74,17 +75,35 @@ class PlanAdviceService {
     required PlanAdvicePriority priority,
     required String note,
   }) async {
-    if (priority == PlanAdvicePriority.both) {
+    if (progress.remaining == 0) {
       return const PlanAdviceResult(
         choice: null,
-        explanation: 'Kế hoạch hiện tại dự kiến thiếu. Hãy chọn giữ hạn hoặc giữ mức góp để thay đổi một điều kiện.',
+        explanation: 'Hũ đã đạt mục tiêu. Bạn có thể giữ lịch hiện tại hoặc đặt mục tiêu mới.',
       );
     }
-    final requested = priority.requested;
-    if (requested != null && progress.option(requested) == null) {
-      return _unavailable(progress, priority);
+    if (progress.shortfall == 0) {
+      return const PlanAdviceResult(
+        choice: null,
+        explanation: 'Hũ đang đúng tiến độ với mức góp hiện tại. Tiếp tục góp theo lịch để đạt mục tiêu.',
+      );
     }
-    if (endpoint == null) return _unavailable(progress, priority);
+    final understood = priority == PlanAdvicePriority.describe
+        ? interpretPlanNote(
+            note,
+            planYear:
+                (progress.keepDeadline ?? progress.keepAmount)?.deadline.year,
+          )
+        : null;
+    final local = _advise(progress, priority, understood);
+    final requested = priority.requested;
+    if (endpoint == null ||
+        priority == PlanAdvicePriority.both ||
+        understood?.intent == PlanIntent.both ||
+        understood?.invalidLimit == true ||
+        (requested != null && progress.option(requested) == null) ||
+        (progress.keepDeadline == null && progress.keepAmount == null)) {
+      return local;
+    }
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 3);
     try {
       final data = await _fetch(
@@ -100,33 +119,35 @@ class PlanAdviceService {
           explanation.trim().isEmpty ||
           explanation.length > 220 ||
           _unsafeExplanation.hasMatch(explanation)) {
-        return _unavailable(progress, priority);
+        return local;
       }
       if (code == null && data.containsKey('optionId')) {
         return PlanAdviceResult(
           choice: null,
           explanation: explanation.trim(),
-          fromAi: true,
+          fromApi: true,
         );
       }
       for (final option in PlanAdjustment.values) {
+        final plan = progress.option(option);
         if (option.wireId == code &&
-            progress.option(option) != null &&
+            plan != null &&
+            (understood == null || fitsPlanNote(plan, understood)) &&
             (requested == null || requested == option)) {
           return PlanAdviceResult(
             choice: option,
             explanation: explanation.trim(),
-            fromAi: true,
+            fromApi: true,
           );
         }
       }
-      return _unavailable(progress, priority);
+      return local;
     } on IOException {
-      return _unavailable(progress, priority);
+      return local;
     } on TimeoutException {
-      return _unavailable(progress, priority);
+      return local;
     } on FormatException {
-      return _unavailable(progress, priority);
+      return local;
     } finally {
       client.close(force: true);
     }
@@ -177,17 +198,50 @@ class PlanAdviceService {
     return value;
   }
 
-  PlanAdviceResult _unavailable(
+  PlanAdviceResult _advise(
     PlanProgress progress,
     PlanAdvicePriority priority,
+    PlanIntentMatch? understood,
   ) {
-    final option = priority.requested;
-    if (option != null && progress.option(option) == null) {
+    if (priority == PlanAdvicePriority.both ||
+        understood?.intent == PlanIntent.both) {
       return const PlanAdviceResult(
         choice: null,
-        explanation: 'Ưu tiên này không có phương án khả dụng. Hãy xem các phương án hiện có hoặc đổi điều kiện.',
+        explanation: 'Giữ cả ngày hạn và mức góp sẽ còn thiếu tiền. Hãy chọn điều bạn có thể thay đổi.',
       );
     }
+    if (understood?.invalidLimit == true) {
+      return const PlanAdviceResult(
+        choice: null,
+        explanation: 'Hãy ghi lại giới hạn bằng số tiền hoặc ngày cụ thể để mình kiểm tra phương án.',
+      );
+    }
+    final candidates = [
+      for (final option in PlanAdjustment.values)
+        if (progress.option(option) case final plan?)
+          if (understood == null || fitsPlanNote(plan, understood)) option,
+    ];
+    if (candidates.isEmpty) {
+      return const PlanAdviceResult(
+        choice: null,
+        explanation: 'Chưa có phương án đáp ứng các điều kiện hiện tại. Hãy xem lại thời hạn hoặc giới hạn mức góp.',
+      );
+    }
+    final preferred =
+        priority.requested ??
+        switch (understood?.intent) {
+          PlanIntent.deadline => PlanAdjustment.keepDeadline,
+          PlanIntent.amount => PlanAdjustment.keepAmount,
+          _ => null,
+        };
+    if (preferred != null && !candidates.contains(preferred)) {
+      return const PlanAdviceResult(
+        choice: null,
+        explanation: 'Phương án theo ưu tiên của bạn chưa đáp ứng các điều kiện hiện tại. Hãy thử thay đổi một điều kiện.',
+      );
+    }
+    final option =
+        preferred ?? (candidates.length == 1 ? candidates.single : null);
     return switch (option) {
       PlanAdjustment.keepDeadline => const PlanAdviceResult(
         choice: PlanAdjustment.keepDeadline,
@@ -199,7 +253,7 @@ class PlanAdviceService {
       ),
       null => const PlanAdviceResult(
         choice: null,
-        explanation: 'Chọn một ưu tiên nhanh để nhận gợi ý từ app, hoặc quay lại và tự xem các phương án.',
+        explanation: 'Bạn muốn mua đúng ngày hay giữ số tiền góp mỗi kỳ? Chọn một ưu tiên hoặc ghi rõ điều bạn có thể thay đổi.',
       ),
     };
   }

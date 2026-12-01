@@ -5,6 +5,8 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import 'savings_store.dart';
+
 final _accountId = RegExp(r'^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$');
 
 class AccountProfile {
@@ -155,6 +157,42 @@ class AccountApi {
     );
   }
 
+  Future<BookVersion> downloadBook(String accessToken) async =>
+      BookVersion.fromResponse(
+        await _request('GET', '/v2/ledger', token: accessToken),
+      );
+
+  Future<int> uploadBook(String accessToken, BookUpload upload) async {
+    final body = upload.toRequest();
+    final version =
+        (body['book'] as Map<String, dynamic>).containsKey('book_features')
+        ? 2
+        : 1;
+    final data = await _request(
+      'PUT',
+      '/v$version/ledger',
+      token: accessToken,
+      body: body,
+    );
+    final revision = data['revision'];
+    if (revision is! int) throw const FormatException('Invalid sync response');
+    return revision;
+  }
+
+  Future<Map<String, dynamic>> groupRequest(
+    AccountSession session,
+    String path, {
+    Map<String, Object?>? command,
+  }) async {
+    final refreshed = await refresh(session);
+    return _request(
+      command == null ? 'GET' : 'POST',
+      '/v1/groups$path',
+      token: refreshed.accessToken,
+      body: command,
+    );
+  }
+
   Future<AccountSession> rename(AccountSession local, String name) async {
     final current = await refresh(local);
     final data = await _request(
@@ -176,7 +214,7 @@ class AccountApi {
   Future<Map<String, dynamic>> _request(
     String method,
     String path, {
-    required Map<String, String> body,
+    Map<String, Object?>? body,
     String? token,
   }) async {
     final target = endpoint?.replace(path: path);
@@ -186,13 +224,28 @@ class AccountApi {
       return await (() async {
         final request = await client.openUrl(method, target);
         request.followRedirects = false;
-        request.headers.contentType = ContentType.json;
+        if (body != null) request.headers.contentType = ContentType.json;
         if (token != null) {
           request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
         }
-        request.write(jsonEncode(body));
+        if (body != null) {
+          final bytes = utf8.encode(jsonEncode(body));
+          if (bytes.length > bookSyncRequestLimit) {
+            throw const AccountFailure('body_too_large');
+          }
+          request.add(bytes);
+        }
         final response = await request.close();
-        final json = await utf8.decoder.bind(response).join();
+        const maxResponseBytes = bookSyncRequestLimit + 1024;
+        var received = 0;
+        final bounded = response.map((chunk) {
+          received += chunk.length;
+          if (received > maxResponseBytes) {
+            throw const AccountFailure('body_too_large');
+          }
+          return chunk;
+        });
+        final json = await utf8.decoder.bind(bounded).join();
         final data = jsonDecode(json);
         if (response.statusCode < 200 || response.statusCode >= 300) {
           final code = data is Map ? data['error'] : null;

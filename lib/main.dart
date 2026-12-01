@@ -2,15 +2,21 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:sqflite/sqflite.dart' show deleteDatabase;
 
 import 'account_session.dart';
 import 'account_sheet.dart';
+import 'budget_page.dart';
+import 'financial_sync.dart';
+import 'financial_sync_dialog.dart';
+import 'group_jars_page.dart';
 import 'ledger_page.dart';
 import 'overview_sections.dart';
 import 'reminder_notifications.dart';
 import 'savings_forms.dart';
 import 'savings_plan.dart';
 import 'savings_plan_page.dart';
+import 'savings_rules_page.dart';
 import 'savings_store.dart';
 import 'statistics_page.dart';
 
@@ -18,7 +24,7 @@ void main() => runApp(const SavingsApp());
 
 const _green = Color(0xFF08756B);
 const _ink = Color(0xFF123733);
-const _canvas = Color(0xFFF0F8F6);
+const _canvas = Color(0xFFF3F8F6);
 const _border = Color(0xFFCEE5DF);
 
 class SavingsApp extends StatefulWidget {
@@ -197,9 +203,20 @@ class _SavingsAppState extends State<SavingsApp> {
     theme: ThemeData(
       colorScheme: ColorScheme.fromSeed(seedColor: _green).copyWith(
         primary: _green,
+        onPrimary: Colors.white,
+        surface: Colors.white,
         onSurface: _ink,
+        onSurfaceVariant: const Color(0xFF46615B),
+        surfaceContainerLowest: Colors.white,
+        surfaceContainerLow: const Color(0xFFF7FBF9),
+        surfaceContainer: const Color(0xFFEDF5F1),
+        surfaceContainerHigh: const Color(0xFFE2F0EA),
+        outline: const Color(0xFF6B847C),
+        outlineVariant: _border,
         primaryContainer: const Color(0xFFC9E9E0),
         onPrimaryContainer: _ink,
+        secondaryContainer: const Color(0xFFDDEFE8),
+        onSecondaryContainer: _ink,
       ),
       scaffoldBackgroundColor: _canvas,
       appBarTheme: const AppBarTheme(
@@ -227,6 +244,8 @@ class _SavingsAppState extends State<SavingsApp> {
             store: snapshot.data!,
             notifications: _notifications,
             profile: _session?.user,
+            session: _session,
+            accountApi: _api,
             onAccount: widget.databasePath == null ? _account : null,
           );
         }
@@ -251,37 +270,109 @@ class _Home extends StatefulWidget {
     required this.store,
     this.notifications,
     this.profile,
+    this.session,
+    this.accountApi,
     this.onAccount,
+    this.demo = false,
   });
 
   final SavingsStore store;
   final ReminderNotifications? notifications;
   final AccountProfile? profile;
+  final AccountSession? session;
+  final AccountApi? accountApi;
   final Future<void> Function(BuildContext)? onAccount;
+  final bool demo;
 
   @override
   State<_Home> createState() => _HomeState();
 }
 
+typedef _HomeBook = ({
+  SavingsOverview overview,
+  List<BudgetCategory> categories,
+  List<SplitLine> split,
+  Roundup? rounding,
+  Map<int, String> activeNames,
+});
+
 class _HomeState extends State<_Home> {
   int _tab = 0;
-  late Future<SavingsOverview> _overview = widget.store.readOverview();
+  late Future<_HomeBook> _book = _readBook();
   StreamSubscription<void>? _reminderTaps;
   AppLifecycleListener? _lifecycle;
+  BookSync? _bookSync;
+  int _bookView = 0;
+  bool _runningRules = false;
+  late Future<int> _monthSavings = widget.store.readMonthSaved(
+    widget.store.today,
+  );
 
   @override
   void initState() {
     super.initState();
+    if (widget.session case final session?) {
+      final sync = BookSync(
+        widget.store,
+        widget.accountApi!,
+        session,
+        onDownloaded: () {
+          if (!mounted) return;
+          _bookView++;
+          _refresh();
+          unawaited(widget.notifications?.sync(null, session.user.id));
+        },
+      );
+      _bookSync = sync;
+      unawaited(sync.start().then((_) => _applyDueRules()));
+    }
     if (widget.notifications case final notifications?) {
       _reminderTaps = notifications.taps.listen(
         (_) => unawaited(_openReminder()),
       );
       _lifecycle = AppLifecycleListener(
-        onResume: () => unawaited(_resumeReminders()),
+        onResume: () {
+          _bookSync?.resume();
+          unawaited(_resumeReminders());
+          unawaited(_applyDueRules());
+        },
+        onPause: () => _bookSync?.pause(),
       );
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) unawaited(_resumeReminders());
       });
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(_applyDueRules());
+    });
+  }
+
+  Future<void> _applyDueRules() async {
+    if (!mounted || _runningRules) return;
+    _runningRules = true;
+    try {
+      if (_bookSync case final sync?) {
+        // A signed-in device requires a current server view for automatic postings.
+        if (!sync.enabled) return;
+        await sync.sync();
+        if (!mounted || sync.value != BookStatus.synced) return;
+      }
+      var changed = false;
+      for (final due in await widget.store.readDues()) {
+        if (!mounted) return;
+        if (due.recorded || !due.rule.automatic) continue;
+        try {
+          await widget.store.postPeriodic(due);
+          changed = true;
+        } on SavingsException {
+          // The due stays visible for manual confirmation after funds are available.
+        }
+      }
+      if (mounted && changed) _refresh();
+    } catch (_) {
+      // Automatic rules can be retried when the store becomes available.
+    } finally {
+      _runningRules = false;
     }
   }
 
@@ -312,15 +403,38 @@ class _HomeState extends State<_Home> {
 
   @override
   void dispose() {
+    _bookSync?.dispose();
     _lifecycle?.dispose();
     unawaited(_reminderTaps?.cancel());
     super.dispose();
   }
 
+  Future<_HomeBook> _readBook() async {
+    final overview = await widget.store.readOverview();
+    final activeNames = {
+      for (final jar in overview.jars)
+        if (!jar.archived) jar.id: jar.name,
+    };
+    final categories = await widget.store.readBudgetCategories();
+    final split = await widget.store.readSplitRules();
+    final rounding = await widget.store.readRoundup();
+    return (
+      overview: overview,
+      categories: categories,
+      split: split.every((rule) => activeNames.containsKey(rule.jarId))
+          ? split
+          : const <SplitLine>[],
+      rounding: rounding != null && activeNames.containsKey(rounding.jarId)
+          ? rounding
+          : null,
+      activeNames: activeNames,
+    );
+  }
+
   void _refresh() {
-    final overview = widget.store.readOverview();
     setState(() {
-      _overview = overview;
+      _book = _readBook();
+      _monthSavings = widget.store.readMonthSaved(widget.store.today);
     });
   }
 
@@ -328,30 +442,133 @@ class _HomeState extends State<_Home> {
     required bool spend,
     required int available,
     required int total,
+    required _HomeBook book,
   }) async {
+    final categories = spend ? book.categories : const <BudgetCategory>[];
+    final split = book.split;
+    final rounding = spend ? book.rounding : null;
+    final names = book.activeNames;
     final saved = await showAmountSheet(
       context,
       title: spend ? 'Chi từ ví' : 'Nạp ví mô phỏng',
       action: spend ? 'Xác nhận chi' : 'Xác nhận nạp',
       details: 'Số dư ví ${formatVnd(available)}',
+      postingDay: widget.store.today,
       noteLabel: spend
           ? 'Mục đích chi (không bắt buộc)'
           : 'Ghi chú (không bắt buộc)',
-      preview: (amount) {
+      categories: categories,
+      optionLabel: spend
+          ? (rounding == null ? null : 'Góp phần làm tròn vào hũ')
+          : (split.isEmpty ? null : 'Áp dụng quy tắc chia tiền'),
+      featurePreview: (amount, selected) {
         if (spend && amount > available) {
           return 'Có thể chi tối đa ${formatVnd(available)}. Nếu cần, hãy rút từ hũ về ví.';
         }
         final change = spend ? -amount : amount;
-        return 'Ví sau khi ${spend ? 'chi' : 'nạp'} ${formatVnd(available + change)}\n'
-            'Tổng tiền sau giao dịch ${formatVnd(total + change)}';
+        final allocation = !spend && selected
+            ? splitAllocation(amount, split)
+            : const <int, int>{};
+        final apportioned = allocation.values.fold<int>(
+          0,
+          (sum, value) => sum + value,
+        );
+        if (apportioned > amount) return 'Quy tắc chia vượt khoản nạp.';
+        final round = selected && rounding != null
+            ? roundedContribution(amount, rounding.unit)
+            : 0;
+        if (spend && amount + round > available) {
+          return 'Ví không đủ cho phần làm tròn.';
+        }
+        return [
+          'Ví sau khi ${spend ? 'chi' : 'nạp'} ${formatVnd(available + change - apportioned - round)}',
+          'Tổng tiền sau giao dịch ${formatVnd(total + change)}',
+          for (final part in allocation.entries)
+            if (part.value > 0) '${names[part.key]} · ${formatVnd(part.value)}',
+          if (round > 0)
+            '${names[rounding!.jarId]} · ${formatVnd(round)} từ tiền làm tròn',
+        ].join('\n');
       },
       onSubmit: (amount, requestId, note) => spend
           ? widget.store.spend(amount, requestId: requestId, note: note)
           : widget.store.deposit(amount, requestId: requestId, note: note),
+      submitFeatures: (amount, requestId, note, category, enabled) {
+        if (spend) {
+          return widget.store.spendWithFeatures(
+            amount,
+            requestId,
+            note,
+            categoryId: category,
+            rounding: enabled ? rounding : null,
+          );
+        }
+        return enabled
+            ? widget.store.depositAndSplit(
+                amount,
+                split,
+                requestId: requestId,
+                note: note,
+              )
+            : widget.store.deposit(amount, requestId: requestId, note: note);
+      },
     );
     if (!mounted || !saved) return;
     _refresh();
     _notice(context, spend ? 'Đã ghi khoản chi.' : 'Đã nạp vào ví.');
+  }
+
+  Future<void> _openBudget() async {
+    await showBudgetPage(context, widget.store);
+    if (mounted) _refresh();
+  }
+
+  Future<void> _openRules() async {
+    await showSavingsRules(context, widget.store);
+    if (mounted) {
+      _refresh();
+      await _applyDueRules();
+    }
+  }
+
+  Future<void> _openDemo() async {
+    final path = 'demo_${newLedgerRequestId().replaceAll('=', '')}.db';
+    final store = await SavingsStore.open(path: path);
+    try {
+      final today = store.today;
+      await store.deposit(7000000, note: 'Tiền trong sổ trải nghiệm');
+      final laptop = await store.createJar(
+        'Laptop',
+        6000000,
+        initialContribution: 4000000,
+        icon: JarIcon.laptop,
+      );
+      await store.createJar('Dự phòng', 3000000, initialContribution: 1000000);
+      await store.savePlan(
+        expected: await store.readPlanSnapshot(laptop),
+        proposal: SavingsPlan(
+          deadline: today.add(const Duration(days: 14)),
+          weekday: today.weekday,
+          amount: 500000,
+        ),
+      );
+      final category = await store.saveBudgetCategory('Học tập');
+      await store.saveBudgetLimit(category, today, 500000);
+      await store.spendWithFeatures(
+        350000,
+        newLedgerRequestId(),
+        'Mua sách',
+        categoryId: category,
+      );
+      if (!mounted) return;
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute(builder: (_) => _Home(store: store, demo: true)),
+      );
+    } catch (_) {
+      if (mounted) _notice(context, 'Không mở được sổ trải nghiệm.');
+    } finally {
+      await store.close();
+      await deleteDatabase(path);
+    }
   }
 
   Future<void> _createJar(int available) async {
@@ -415,8 +632,35 @@ class _HomeState extends State<_Home> {
     appBar: _tab >= 2
         ? null
         : AppBar(
-            title: Text(_tab == 0 ? 'Tổng quan' : 'Hũ tiết kiệm'),
+            leading: widget.demo
+                ? IconButton(
+                    tooltip: 'Thoát sổ mẫu',
+                    onPressed: () => Navigator.of(context).pop(),
+                    icon: const Icon(Icons.close),
+                  )
+                : null,
+            title: Text(
+              widget.demo
+                  ? 'Sổ trải nghiệm'
+                  : (_tab == 0 ? 'Tổng quan' : 'Hũ tiết kiệm'),
+            ),
             actions: [
+              if (_bookSync case final sync?)
+                ValueListenableBuilder<BookStatus>(
+                  valueListenable: sync,
+                  builder: (context, status, _) => IconButton(
+                    tooltip: bookSyncLabel(status),
+                    onPressed: () => showBookSync(context, sync),
+                    icon: Icon(switch (status) {
+                      BookStatus.conflict ||
+                      BookStatus.rejected => Icons.sync_problem,
+                      BookStatus.offline => Icons.cloud_off_outlined,
+                      BookStatus.remote => Icons.cloud_download_outlined,
+                      BookStatus.synced => Icons.cloud_done_outlined,
+                      _ => Icons.cloud_sync_outlined,
+                    }),
+                  ),
+                ),
               if (widget.onAccount case final open?)
                 if (widget.profile == null)
                   TextButton.icon(
@@ -433,22 +677,28 @@ class _HomeState extends State<_Home> {
             ],
           ),
     body: switch (_tab) {
-      2 => LedgerPage(store: widget.store, embedded: true, onChanged: _refresh),
-      3 => StatisticsPage(
+      2 => LedgerPage(
+        key: ValueKey(_bookView),
         store: widget.store,
         embedded: true,
         onChanged: _refresh,
       ),
-      _ => FutureBuilder<SavingsOverview>(
-        future: _overview,
+      3 => StatisticsPage(
+        key: ValueKey(_bookView),
+        store: widget.store,
+        embedded: true,
+        onChanged: _refresh,
+      ),
+      _ => FutureBuilder<_HomeBook>(
+        future: _book,
         builder: (context, snapshot) {
           if (snapshot.connectionState != ConnectionState.done) {
             return const Center(child: CircularProgressIndicator());
           }
           if (snapshot.hasError) return _LoadError(onRetry: _refresh);
-          final overview = snapshot.data!;
+          final book = snapshot.data!;
           return _Content(
-            children: _tab == 0 ? _wallet(overview) : _jars(overview),
+            children: _tab == 0 ? _wallet(book) : _jars(book.overview),
           );
         },
       ),
@@ -480,8 +730,9 @@ class _HomeState extends State<_Home> {
     ),
   );
 
-  List<Widget> _wallet(SavingsOverview overview) {
+  List<Widget> _wallet(_HomeBook book) {
     final theme = Theme.of(context);
+    final overview = book.overview;
     final inJars = overview.jars.fold<int>(
       0,
       (total, jar) => total + jar.balance,
@@ -543,6 +794,7 @@ class _HomeState extends State<_Home> {
                     spend: false,
                     available: overview.walletBalance,
                     total: overview.walletBalance + inJars,
+                    book: book,
                   ),
                   icon: const Icon(Icons.add),
                   label: const Text('Nạp ví'),
@@ -557,6 +809,7 @@ class _HomeState extends State<_Home> {
                     spend: true,
                     available: overview.walletBalance,
                     total: overview.walletBalance + inJars,
+                    book: book,
                   ),
                   icon: const Icon(Icons.remove),
                   label: const Text('Chi từ ví'),
@@ -586,6 +839,17 @@ class _HomeState extends State<_Home> {
                   Text(
                     'Tổng tiền mô phỏng ${formatVnd(overview.walletBalance + inJars)}',
                   ),
+                  FutureBuilder<int>(
+                    future: _monthSavings,
+                    builder: (context, snapshot) {
+                      if (snapshot.data case final amount?) {
+                        return Text(
+                          'Tiết kiệm ròng tháng này: ${formatVnd(amount)}',
+                        );
+                      }
+                      return const SizedBox.shrink();
+                    },
+                  ),
                 ],
               ),
             ),
@@ -612,6 +876,32 @@ class _HomeState extends State<_Home> {
         icon: const Icon(Icons.bar_chart_rounded),
         label: const Text('Phân bổ tiền'),
       ),
+      const SizedBox(height: 8),
+      OutlinedButton.icon(
+        onPressed: _openBudget,
+        icon: const Icon(Icons.pie_chart_outline),
+        label: const Text('Ngân sách'),
+      ),
+      OutlinedButton.icon(
+        onPressed: _openRules,
+        icon: const Icon(Icons.repeat),
+        label: const Text('Quy tắc tiết kiệm'),
+      ),
+      if (_bookSync case final sync?)
+        OutlinedButton.icon(
+          onPressed: () async {
+            await showGroupJars(context, sync);
+            if (mounted) _refresh();
+          },
+          icon: const Icon(Icons.groups_outlined),
+          label: const Text('Hũ nhóm'),
+        ),
+      if (!widget.demo)
+        TextButton.icon(
+          onPressed: _openDemo,
+          icon: const Icon(Icons.science_outlined),
+          label: const Text('Thử sổ mẫu'),
+        ),
     ];
   }
 
@@ -647,6 +937,9 @@ class _HomeState extends State<_Home> {
       if (archived.isNotEmpty) ...[
         const SizedBox(height: 24),
         Text('Hũ đã lưu trữ', style: Theme.of(context).textTheme.titleLarge),
+        Text(
+          '${archived.length} hũ · Số dư ${formatVnd(archived.fold<int>(0, (sum, jar) => sum + jar.balance))}',
+        ),
         const SizedBox(height: 12),
         for (final jar in archived) ...[
           _Panel(
@@ -679,6 +972,10 @@ class _JarDetails extends StatefulWidget {
 
 class _JarDetailsState extends State<_JarDetails> {
   late Future<SavingsOverview> _overview = widget.store.readOverview();
+  late Future<List<LedgerEntry>> _recent = widget.store.readTransactions(
+    jarId: widget.jar.id,
+    limit: 3,
+  );
 
   @override
   void initState() {
@@ -713,6 +1010,7 @@ class _JarDetailsState extends State<_JarDetails> {
     final overview = widget.store.readOverview();
     setState(() {
       _overview = overview;
+      _recent = widget.store.readTransactions(jarId: widget.jar.id, limit: 3);
     });
   }
 
@@ -727,6 +1025,11 @@ class _JarDetailsState extends State<_JarDetails> {
       title: withdraw ? 'Rút về ví' : 'Góp từ ví',
       action: withdraw ? 'Xác nhận rút' : 'Xác nhận góp',
       initialAmount: initialAmount,
+      postingDay: widget.store.today,
+      suggestedAmounts: [
+        for (final value in [40000, 100000, 200000])
+          if (value <= (withdraw ? jar.balance : available)) value,
+      ],
       details: withdraw
           ? 'Hũ ${jar.name}\nCó thể rút ${formatVnd(jar.balance)}'
           : 'Hũ ${jar.name}\nCó thể góp từ ví ${formatVnd(available)}',
@@ -957,6 +1260,32 @@ class _JarDetailsState extends State<_JarDetails> {
                 label: const Text('Lưu trữ hũ'),
               ),
             ],
+            const SizedBox(height: 16),
+            Text(
+              'Giao dịch gần đây',
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
+            FutureBuilder<List<LedgerEntry>>(
+              future: _recent,
+              builder: (context, snapshot) {
+                final entries = snapshot.data;
+                if (entries == null) return const SizedBox.shrink();
+                if (entries.isEmpty) return const Text('Hũ chưa có giao dịch.');
+                final locale = MaterialLocalizations.of(context);
+                return Column(
+                  children: [
+                    for (final entry in entries)
+                      ListTile(
+                        onTap: () => _openLedger(jar),
+                        title: Text(
+                          '${entry.kind.label} · ${formatVnd(entry.amount)}',
+                        ),
+                        subtitle: Text(locale.formatShortDate(entry.createdAt)),
+                      ),
+                  ],
+                );
+              },
+            ),
           ],
         );
       },

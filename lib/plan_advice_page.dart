@@ -1,16 +1,19 @@
 import 'package:flutter/material.dart';
 
 import 'plan_advice.dart';
+import 'savings_forms.dart';
 import 'savings_plan.dart';
 import 'savings_store.dart';
 
 class PlanAdvicePage extends StatefulWidget {
   const PlanAdvicePage({
     super.key,
+    required this.jarName,
     required this.store,
     required this.progress,
   });
 
+  final String jarName;
   final SavingsStore store;
   final PlanProgress progress;
 
@@ -20,6 +23,7 @@ class PlanAdvicePage extends StatefulWidget {
 
 class _PlanAdvicePageState extends State<PlanAdvicePage> {
   final _note = TextEditingController();
+  final _resultKey = GlobalKey();
   PlanAdvicePriority _priority = PlanAdvicePriority.amount;
   PlanAdviceResult? _result;
   Uri? _endpoint;
@@ -102,113 +106,352 @@ class _PlanAdvicePageState extends State<PlanAdvicePage> {
       _result = result;
       _requesting = false;
     });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final target = _resultKey.currentContext;
+      if (target != null) {
+        Scrollable.ensureVisible(
+          target,
+          alignment: .12,
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOut,
+        );
+      }
+    });
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final hasApi = _endpoint != null;
+    final request = _loadingSettings || _requesting ? null : _request;
     return Scaffold(
       appBar: AppBar(title: const Text('AI hỗ trợ chọn')),
-      body: Center(
+      body: Align(
+        alignment: Alignment.topCenter,
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 560),
-          child: ListView(
+          child: SingleChildScrollView(
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
             padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
-            children: [
-              Text('Ưu tiên của bạn', style: theme.textTheme.titleLarge),
-              const SizedBox(height: 10),
-              Wrap(
-                spacing: 8,
-                runSpacing: 4,
-                children: [
-                  for (final priority in PlanAdvicePriority.values)
-                    ChoiceChip(
-                      label: Text(priority.label),
-                      selected: _priority == priority,
-                      onSelected: _requesting
-                          ? null
-                          : (_) => setState(() {
-                              _priority = priority;
-                              _result = null;
-                              _noteError = null;
-                            }),
-                    ),
-                ],
-              ),
-              if (_priority == PlanAdvicePriority.describe) ...[
-                const SizedBox(height: 12),
-                TextField(
-                  controller: _note,
-                  enabled: !_requesting,
-                  maxLength: planAdviceMaxNote,
-                  minLines: 2,
-                  maxLines: 3,
-                  onChanged: (_) {
-                    if (_result != null || _noteError != null) {
-                      setState(() {
-                        _result = null;
-                        _noteError = null;
-                      });
-                    }
-                  },
-                  decoration: InputDecoration(
-                    labelText: 'Mô tả ưu tiên',
-                    hintText: 'Ví dụ, mình có thể dời ngày để giữ mức góp.',
-                    errorText: _noteError,
-                  ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _AdviceOverview(
+                  jarName: widget.jarName,
+                  progress: widget.progress,
+                  hasApi: hasApi,
                 ),
-              ],
-              const SizedBox(height: 12),
-              FilledButton(
-                onPressed: _loadingSettings || _requesting ? null : _request,
-                child: const Text('Nhận gợi ý'),
-              ),
-              if (_requesting) ...[
-                const SizedBox(height: 12),
-                const LinearProgressIndicator(semanticsLabel: 'Đang lấy gợi ý'),
-              ],
-              if (_result case final result?) ...[
                 const SizedBox(height: 16),
                 Card.outlined(
                   margin: EdgeInsets.zero,
+                  color: colors.surface,
                   child: Padding(
                     padding: const EdgeInsets.all(16),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         Text(
-                          result.fromAi ? 'Gợi ý từ AI' : 'Gợi ý trên thiết bị',
+                          'Ưu tiên của bạn',
                           style: theme.textTheme.titleMedium,
                         ),
                         const SizedBox(height: 8),
-                        if (result.choice case final choice?)
-                          Text(choice.label, style: theme.textTheme.titleLarge),
-                        Text(result.explanation),
-                        if (result.choice case final choice?) ...[
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 4,
+                          children: [
+                            for (final priority in PlanAdvicePriority.values)
+                              ChoiceChip(
+                                label: Text(priority.label),
+                                selected: _priority == priority,
+                                selectedColor: colors.primaryContainer,
+                                onSelected: _requesting
+                                    ? null
+                                    : (_) => setState(() {
+                                        _priority = priority;
+                                        _result = null;
+                                        _noteError = null;
+                                      }),
+                              ),
+                          ],
+                        ),
+                        if (_priority == PlanAdvicePriority.describe) ...[
                           const SizedBox(height: 12),
-                          OutlinedButton(
-                            onPressed: () => Navigator.of(context).pop(choice),
-                            child: const Text('Xem trước phương án'),
+                          TextField(
+                            controller: _note,
+                            enabled: !_requesting,
+                            maxLength: planAdviceMaxNote,
+                            minLines: 2,
+                            maxLines: 4,
+                            onChanged: (_) {
+                              if (_result != null || _noteError != null) {
+                                setState(() {
+                                  _result = null;
+                                  _noteError = null;
+                                });
+                              }
+                            },
+                            decoration: InputDecoration(
+                              labelText: 'Mô tả ưu tiên',
+                              hintText: 'Ví dụ, mình có thể mua muộn hơn và góp tối đa 500.000 đ mỗi tuần.',
+                              errorText: _noteError,
+                            ),
+                          ),
+                        ],
+                        const SizedBox(height: 12),
+                        if (_result == null)
+                          FilledButton.icon(
+                            onPressed: request,
+                            icon: const Icon(Icons.auto_awesome_outlined),
+                            label: Text(
+                              _requesting ? 'Đang lấy gợi ý…' : 'Nhận gợi ý',
+                            ),
+                          )
+                        else
+                          OutlinedButton.icon(
+                            onPressed: request,
+                            icon: const Icon(Icons.refresh),
+                            label: const Text('Nhận gợi ý'),
+                          ),
+                        if (_requesting) ...[
+                          const SizedBox(height: 12),
+                          const LinearProgressIndicator(
+                            semanticsLabel: 'Đang lấy gợi ý',
                           ),
                         ],
                       ],
                     ),
                   ),
                 ),
-              ],
-              const SizedBox(height: 12),
-              if (!_loadingSettings && _endpoint == null)
-                const Text('Thêm địa chỉ dịch vụ để nhận gợi ý từ AI.'),
-              if (_endpoint != null && _priority != PlanAdvicePriority.both)
-                const Text(
-                  'Khi bạn nhấn Nhận gợi ý, app gửi ưu tiên và số liệu của các phương án đến dịch vụ AI đã cấu hình.',
+                if (_result case final result?) ...[
+                  const SizedBox(height: 16),
+                  _AdviceRecommendation(
+                    key: _resultKey,
+                    result: result,
+                    progress: widget.progress,
+                  ),
+                ],
+                const SizedBox(height: 16),
+                if (hasApi && _priority != PlanAdvicePriority.both)
+                  Text(
+                    'Khi bạn nhấn Nhận gợi ý, app gửi ưu tiên và số liệu của các phương án đến API đã cấu hình.',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: colors.onSurfaceVariant,
+                    ),
+                  ),
+                Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: TextButton.icon(
+                    onPressed: _loadingSettings || _requesting
+                        ? null
+                        : _configure,
+                    icon: const Icon(Icons.settings_outlined, size: 18),
+                    label: Text(
+                      hasApi ? 'Chỉnh API riêng' : 'Kết nối API riêng',
+                    ),
+                  ),
                 ),
-              TextButton(
-                onPressed: _loadingSettings || _requesting ? null : _configure,
-                child: const Text('Cấu hình dịch vụ AI'),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _AdviceOverview extends StatelessWidget {
+  const _AdviceOverview({
+    required this.jarName,
+    required this.progress,
+    required this.hasApi,
+  });
+
+  final String jarName;
+  final PlanProgress progress;
+  final bool hasApi;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final shortfall = progress.shortfall;
+    return Card.filled(
+      color: colors.secondaryContainer,
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                CircleAvatar(
+                  backgroundColor: colors.surface,
+                  foregroundColor: colors.primary,
+                  child: Icon(
+                    hasApi ? Icons.cloud_outlined : Icons.auto_awesome_outlined,
+                    size: 21,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    hasApi ? 'API riêng đang bật' : 'AI tích hợp',
+                    style: theme.textTheme.titleMedium,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Text(jarName, style: theme.textTheme.headlineSmall),
+            const SizedBox(height: 2),
+            Text(
+              hasApi
+                  ? 'AI tích hợp hỗ trợ khi API mất kết nối.'
+                  : 'Tư vấn ngay cả khi tắt mạng.',
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: colors.onSurfaceVariant,
               ),
+            ),
+            const SizedBox(height: 12),
+            if (progress.remaining == 0)
+              const Text('Đã đạt mục tiêu')
+            else
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  _AdviceMetric(
+                    label: shortfall > 0 ? 'Dự kiến thiếu' : 'Còn cần góp',
+                    value: formatVnd(
+                      shortfall > 0 ? shortfall : progress.remaining,
+                    ),
+                  ),
+                  _AdviceMetric(
+                    label: 'Kỳ góp còn lại',
+                    value: '${progress.periods} kỳ',
+                  ),
+                ],
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _AdviceRecommendation extends StatelessWidget {
+  const _AdviceRecommendation({
+    super.key,
+    required this.result,
+    required this.progress,
+  });
+
+  final PlanAdviceResult result;
+  final PlanProgress progress;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final choice = result.choice;
+    final plan = choice == null ? null : progress.option(choice);
+    return Semantics(
+      container: true,
+      liveRegion: true,
+      child: Card.outlined(
+        color: plan == null ? colors.surface : colors.surfaceContainerLow,
+        margin: EdgeInsets.zero,
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Icon(
+                    result.fromApi
+                        ? Icons.cloud_outlined
+                        : Icons.auto_awesome_outlined,
+                    color: colors.primary,
+                    size: 19,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      result.fromApi
+                          ? 'Gợi ý từ API riêng'
+                          : 'Gợi ý từ AI tích hợp',
+                      style: theme.textTheme.titleSmall?.copyWith(
+                        color: colors.primary,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              if (choice != null) ...[
+                Text(choice.label, style: theme.textTheme.titleLarge),
+                const SizedBox(height: 4),
+              ],
+              Text(result.explanation, style: theme.textTheme.bodyMedium),
+              if (plan != null) ...[
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    _AdviceMetric(
+                      label: 'Mức góp mỗi kỳ',
+                      value: formatVnd(plan.amount),
+                    ),
+                    _AdviceMetric(
+                      label: 'Ngày hạn',
+                      value: MaterialLocalizations.of(context)
+                          .formatCompactDate(plan.deadline),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                FilledButton.icon(
+                  onPressed: () => Navigator.of(context).pop(choice),
+                  icon: const Icon(Icons.arrow_forward),
+                  label: const Text('Xem trước phương án'),
+                ),
+              ],
             ],
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _AdviceMetric extends StatelessWidget {
+  const _AdviceMetric({required this.label, required this.value});
+
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surface,
+        border: Border.all(color: theme.colorScheme.outlineVariant),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(label, style: theme.textTheme.bodySmall),
+            Text(value, style: theme.textTheme.titleMedium),
+          ],
         ),
       ),
     );
@@ -237,7 +480,7 @@ class _AdviceEndpointDialogState extends State<_AdviceEndpointDialog> {
   @override
   Widget build(BuildContext context) => AlertDialog(
     scrollable: true,
-    title: const Text('Cấu hình dịch vụ AI'),
+    title: const Text('API riêng cho trợ lý'),
     content: Form(
       key: _form,
       child: TextFormField(
@@ -248,6 +491,7 @@ class _AdviceEndpointDialogState extends State<_AdviceEndpointDialog> {
         decoration: const InputDecoration(
           labelText: 'Địa chỉ dịch vụ',
           hintText: 'https://…/v1/plan-advice',
+          helperText: 'Nhập URL của dịch vụ tư vấn tương thích.',
         ),
         validator: (text) {
           final value = text?.trim() ?? '';
@@ -258,6 +502,11 @@ class _AdviceEndpointDialogState extends State<_AdviceEndpointDialog> {
       ),
     ),
     actions: [
+      if (widget.endpoint != null)
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(''),
+          child: const Text('Dùng AI tích hợp'),
+        ),
       TextButton(
         onPressed: () => Navigator.of(context).pop(),
         child: const Text('Quay lại'),

@@ -29,7 +29,6 @@ void registerMilestoneFiveTests() {
           weekday: DateTime.monday,
         ),
       );
-      if (endpoint.isNotEmpty) await store.saveAdviceEndpoint(endpoint);
 
       Future<void> tap(Finder finder) async {
         await tester.ensureVisible(finder);
@@ -60,10 +59,19 @@ void registerMilestoneFiveTests() {
       final advice = find.text('AI hỗ trợ chọn');
       await waitFor(advice);
       await tap(advice);
-      await waitFor(find.text('Cấu hình dịch vụ AI'));
+      await waitFor(find.text('AI tích hợp'));
 
       if (online) {
         expect(endpoint, isNotEmpty);
+        await tap(find.text('Kết nối API riêng'));
+        await tester.enterText(
+          find.byKey(const Key('plan-advice-url')),
+          endpoint,
+        );
+        FocusManager.instance.primaryFocus?.unfocus();
+        await tester.pumpAndSettle();
+        await tap(find.text('Lưu địa chỉ'));
+        await waitFor(find.text('API riêng đang bật'));
         await tap(find.text('Tự mô tả'));
         final input = find.widgetWithText(TextField, 'Mô tả ưu tiên');
         await tester.enterText(
@@ -73,13 +81,21 @@ void registerMilestoneFiveTests() {
       } else {
         await tap(find.text('Giữ cả hai'));
         await tap(find.text('Nhận gợi ý'));
-        await waitFor(find.text('Gợi ý trên thiết bị'));
+        await waitFor(find.text('Gợi ý từ AI tích hợp'));
         expect(find.text('Xem trước phương án'), findsNothing);
-        await tap(find.text('Ưu tiên mức góp'));
+        await tap(find.text('Tự mô tả'));
+        await tester.enterText(
+          find.widgetWithText(TextField, 'Mô tả ưu tiên'),
+          'Tôi có thể mua laptop muộn hơn nhưng chỉ góp tối đa 500.000 đ mỗi tuần.',
+        );
+        FocusManager.instance.primaryFocus?.unfocus();
+        await tester.pumpAndSettle();
       }
 
       await tap(find.text('Nhận gợi ý'));
-      final source = find.text(online ? 'Gợi ý từ AI' : 'Gợi ý trên thiết bị');
+      final source = find.text(
+        online ? 'Gợi ý từ API riêng' : 'Gợi ý từ AI tích hợp',
+      );
       await waitFor(source);
       expect(find.text('Giữ mức góp'), findsOneWidget);
       await tap(find.text('Xem trước phương án'));
@@ -109,6 +125,15 @@ void registerMilestoneFiveTests() {
       expect(saved.plan!.amount, 500000);
       expect(saved.balance, 4000000);
       expect((await store.readTransactions()).length, 2);
+      await tap(advice);
+      if (online) {
+        await waitFor(find.text('API riêng đang bật'));
+        await tap(find.text('Chỉnh API riêng'));
+        await tap(find.text('Dùng AI tích hợp'));
+        await waitFor(find.text('AI tích hợp'));
+      }
+      await tap(find.text('Nhận gợi ý'));
+      await waitFor(find.textContaining('đang đúng tiến độ'));
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );

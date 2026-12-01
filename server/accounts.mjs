@@ -5,6 +5,8 @@ import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
+import { createLedgerStore, ledgerLimit } from './financial_books.mjs';
+import { createGroups } from './group_jars.mjs';
 
 const derive = promisify(scrypt);
 const minute = 60_000;
@@ -15,7 +17,7 @@ const error = (status, code) => Object.assign(new Error(code), { status });
 const digest = (value) => createHash('sha256').update(value).digest('hex');
 const validName = (value) => typeof value === 'string' && value.trim().length >= 1 && value.trim().length <= 60;
 
-async function input(request) {
+async function input(request, limit = 4096) {
   if (request.headers['content-type']?.split(';')[0].trim() !== 'application/json') {
     throw error(415, 'invalid_content_type');
   }
@@ -23,13 +25,13 @@ async function input(request) {
   let size = 0;
   for await (const chunk of request) {
     size += chunk.length;
-    if (size > 4096) {
+    if (size > limit) {
       // Stop accumulating but allow HTTP to deliver the 413 before closing.
       continue;
     }
     chunks.push(chunk);
   }
-  if (size > 4096) throw error(413, 'body_too_large');
+  if (size > limit) throw error(413, 'body_too_large');
   try {
     const data = JSON.parse(Buffer.concat(chunks));
     if (data && typeof data === 'object' && !Array.isArray(data)) return data;
@@ -68,6 +70,8 @@ export function createAccountServer({ database, secret, now = Date.now }) {
   const dropSession = db.prepare('DELETE FROM sessions WHERE id = ?');
   const expire = db.prepare('DELETE FROM sessions WHERE expires_at <= ?');
   const updateName = db.prepare('UPDATE users SET name = ? WHERE id = ?');
+  const books = createLedgerStore(db);
+  const groups = createGroups(db, books, now);
   const mac = (value) => createHmac('sha256', secret).update(value).digest();
   let windowStart = 0;
   let calls = new Map();
@@ -173,6 +177,19 @@ export function createAccountServer({ database, secret, now = Date.now }) {
       switch (route) {
         case 'GET /health':
           return send(200, { ok: true });
+        case 'GET /v1/ledger':
+        case 'GET /v2/ledger':
+          return send(200, books.forClient(authenticate(request), request.url.startsWith('/v2') ? 2 : 1));
+        case 'PUT /v1/ledger':
+        case 'PUT /v2/ledger': {
+          authenticate(request);
+          const body = await input(request, ledgerLimit);
+          return send(200, books.write(authenticate(request), body, request.url.startsWith('/v2') ? 2 : 1));
+        }
+        case 'GET /v1/wallet':
+        case 'GET /v1/jars':
+        case 'GET /v1/transactions':
+          return send(200, books.project(authenticate(request), request.url));
         case 'POST /v1/auth/register':
         case 'POST /v1/auth/login':
           return send(route.endsWith('register') ? 201 : 200, await passwordFlow(request, route.endsWith('register')));
@@ -188,6 +205,18 @@ export function createAccountServer({ database, secret, now = Date.now }) {
           if (!session || session.expires_at <= now()) throw error(401, 'invalid_session');
           return send(200, reply(session, refreshToken));
         }
+      }
+      if (request.method === 'GET' && /^\/v1\/jars\/[1-9]\d{0,15}$/.test(request.url)) {
+        return send(200, books.project(authenticate(request), request.url));
+      }
+      if (request.method === 'GET' && /^\/v1\/groups(?:\/[a-f0-9-]{36})?$/.test(request.url)) {
+        return send(200, groups.get(authenticate(request), request.url));
+      }
+      if (request.method === 'POST' &&
+          /^\/v1\/groups(?:\/join|\/[a-f0-9-]{36}\/(?:contribute|withdrawals|review|revoke))?$/.test(request.url)) {
+        authenticate(request);
+        const groupInput = await input(request);
+        return send(200, groups.change(authenticate(request), request.url, groupInput));
       }
       const match = /^\/v1\/profiles\/([0-9a-f-]{36})$/.exec(request.url);
       if (match && ['GET', 'PATCH'].includes(request.method)) {
